@@ -161,6 +161,25 @@ describe("authentication utilities", () => {
 		expect(readSessionClaim({ node: { req: { headers: {} } } })).toBeNull();
 	});
 
+	it("never falls back to the cookie when a Bearer credential is present", () => {
+		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
+		const cookie = `${sessionCookieName()}=${generateSessionToken(userId, 1)}`;
+		const withAuthorization = (authorization: string) => ({
+			node: { req: { headers: { authorization, cookie } } },
+		});
+
+		// A Bearer header skips the origin check, so it alone must authenticate
+		expect(readSessionClaim(withAuthorization("Bearer not-a-token"))).toBeNull();
+		expect(
+			readSessionClaim(withAuthorization(`Bearer ${generateApiKey()}`)),
+		).toBeNull();
+		// Other schemes go through the origin check, so the cookie still counts
+		expect(
+			readSessionClaim(withAuthorization("Basic dXNlcjpwYXNz"))?.payload.ver,
+		).toBe(1);
+		expect(readSessionClaim(withAuthorization("Bearer "))?.payload.ver).toBe(1);
+	});
+
 	it("matches a token to the current session version only", () => {
 		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
 		const payload = verifySessionToken(generateSessionToken(userId, 2));

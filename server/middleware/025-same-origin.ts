@@ -21,7 +21,7 @@ import { checkStateChangingRequest } from "../security/same-origin";
 /**
  * CSRF guard for state-changing `/api/*` requests (see `server/security/same-origin.ts`):
  * JSON bodies only, and a same-origin `Sec-Fetch-Site` or `Origin` unless the request
- * carries an `Authorization` header.
+ * carries an `Authorization: Bearer` credential.
  *
  * Named `025-` so Nitro (which runs middleware in file-name order) refuses forged
  * requests before `03-rate-limit` charges anything to the victim's IP or account.

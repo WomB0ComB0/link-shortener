@@ -19,15 +19,20 @@
  *
  * 1. The body must be JSON. HTML forms and other CORS "simple" requests can only
  *    send form, multipart or text bodies, so they are refused with `415`.
- * 2. Without an `Authorization` header the request must come from this origin:
- *    `Sec-Fetch-Site: same-origin`, or (for browsers that do not send it) an
- *    `Origin` whose host is the request host. Anything else gets `403`. This covers
- *    login and register too, which closes login CSRF.
+ * 2. Without an `Authorization: Bearer <token>` header the request must come from
+ *    this origin: `Sec-Fetch-Site: same-origin`, or (for browsers that do not send
+ *    it) an `Origin` whose host is the request host. Anything else gets `403`. This
+ *    covers login and register too, which closes login CSRF.
  *
- * Requests with an `Authorization` header (`sk_` API keys, session Bearer tokens)
- * skip the origin check: a cross-site page cannot attach that header, since the API
- * answers no CORS preflight.
+ * Requests with a Bearer credential (`sk_` API keys, session Bearer tokens) skip the
+ * origin check: a cross-site page cannot attach that header, since the API answers
+ * no CORS preflight. Other schemes (Basic, Negotiate) do not, because browsers can
+ * send them on their own. And when a Bearer header is present, session auth never
+ * falls back to the cookie (`readSessionClaim`), so a request that skipped the check
+ * is authenticated by that Bearer credential or not at all.
  */
+
+import { bearerToken } from "../utils/bearer-token";
 
 export const STATE_CHANGING_METHODS: ReadonlySet<string> = new Set([
 	"POST",
@@ -115,6 +120,6 @@ export function checkStateChangingRequest(
 		return NOT_JSON;
 	}
 
-	if (request.header("authorization")?.trim()) return OK;
+	if (bearerToken(request.header("authorization"))) return OK;
 	return isSameOrigin(request.header) ? OK : CROSS_SITE;
 }

@@ -40,6 +40,7 @@ import {
 	PasswordSchema,
 	SessionTokenPayload,
 } from "../schemas/index";
+import { bearerToken } from "./bearer-token";
 import { executeMutation, executeQuery } from "./graphql";
 import { hashApiKey } from "./helpers";
 
@@ -285,16 +286,18 @@ export interface SessionClaim {
  * 1. `Authorization: Bearer <session-token>` header (programmatic/session clients)
  * 2. The HttpOnly session cookie (browser sessions; see `sessionCookieName`)
  *
+ * With a Bearer header the cookie is never read: that header is then the request's
+ * only credential (an `sk_` key is verified elsewhere), because Bearer requests skip
+ * the same-origin check (`server/security/same-origin.ts`).
+ *
  * Not checked against revocation; authenticate with `resolveSessionUserId`.
  */
 export function readSessionClaim(event: any): SessionClaim | null {
-	const authHeader = getHeader(event, "authorization");
-	if (authHeader?.startsWith("Bearer ")) {
-		const token = authHeader.substring(7).trim();
-		if (token && !token.startsWith("sk_")) {
-			const payload = verifySessionToken(token);
-			if (payload) return { token, payload };
-		}
+	const bearer = bearerToken(getHeader(event, "authorization"));
+	if (bearer) {
+		if (bearer.startsWith("sk_")) return null;
+		const payload = verifySessionToken(bearer);
+		return payload ? { token: bearer, payload } : null;
 	}
 
 	const cookieToken = getCookie(event, sessionCookieName());

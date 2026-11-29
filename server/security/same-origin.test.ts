@@ -136,7 +136,26 @@ describe("checkStateChangingRequest", () => {
 		).toMatchObject({ ok: false, statusCode: 403 });
 	});
 
-	it("lets requests with an Authorization header skip the origin check", () => {
+	it("checks the origin of requests authorized by any scheme but Bearer", () => {
+		for (const authorization of [
+			"Basic dXNlcjpwYXNz",
+			"Negotiate abc",
+			"bearer lowercase-scheme",
+			"Bearer ",
+		]) {
+			expect(
+				checkStateChangingRequest(
+					request("POST", {
+						host: "links.mikeodnis.dev",
+						"content-type": "application/json",
+						authorization,
+					}),
+				),
+			).toMatchObject({ ok: false, statusCode: 403 });
+		}
+	});
+
+	it("lets requests with a Bearer credential skip the origin check", () => {
 		expect(
 			checkStateChangingRequest(
 				request("POST", {
