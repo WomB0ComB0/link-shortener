@@ -24,7 +24,11 @@ vi.mock("h3", () => ({
 vi.mock("../utils/graphql", () => ({ executeQuery }));
 vi.mock("../../lib/redis-guard", () => ({ getGuardRedis }));
 
-import healthHandler, { HEALTH_METRICS_TOKEN_MIN_LENGTH } from "./health.get";
+import healthHandler, {
+	HEALTH_METRICS_TOKEN_MIN_LENGTH,
+	HEALTH_PROBE_TTL_MS,
+	resetHealthProbes,
+} from "./health.get";
 
 // Built at runtime so no token-shaped literal is committed
 const metricsToken = randomBytes(24).toString("hex");
@@ -36,6 +40,7 @@ function healthyBackends(): void {
 
 describe("GET /api/health", () => {
 	beforeEach(() => {
+		resetHealthProbes();
 		executeQuery.mockReset();
 		getGuardRedis.mockReset();
 		getHeader.mockReset();
@@ -96,12 +101,43 @@ describe("GET /api/health", () => {
 			},
 		];
 		for (const { configured, header } of cases) {
+			resetHealthProbes();
 			healthyBackends();
 			vi.stubEnv("HEALTH_METRICS_TOKEN", configured);
 			getHeader.mockReturnValue(header);
 
 			const body = await healthHandler({} as never);
 			expect(Object.keys(body).sort()).toEqual(["status", "timestamp"]);
+		}
+	});
+
+	it("probes the dependencies at most once per window, sharing one probe between callers", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			getGuardRedis.mockReturnValue({ ping: vi.fn().mockResolvedValue("PONG") });
+			executeQuery.mockResolvedValue({ data: { short_links: [] }, error: null });
+
+			const together = await Promise.all([
+				healthHandler({} as never),
+				healthHandler({} as never),
+			]);
+			await healthHandler({} as never);
+			expect(executeQuery).toHaveBeenCalledTimes(1);
+			expect(together.map((body) => body.status)).toEqual(["healthy", "healthy"]);
+
+			executeQuery.mockResolvedValue({ data: null, error: new Error("down") });
+			vi.advanceTimersByTime(HEALTH_PROBE_TTL_MS - 1);
+			await expect(healthHandler({} as never)).resolves.toMatchObject({
+				status: "healthy",
+			});
+
+			vi.advanceTimersByTime(2);
+			await expect(healthHandler({} as never)).resolves.toMatchObject({
+				status: "degraded",
+			});
+			expect(executeQuery).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
 		}
 	});
 });

@@ -17,7 +17,9 @@
 /**
  * Operational readiness & lightweight observability snapshot (`GET /api/health`).
  *
- * Exempt from API rate-limiting in `lib/api-guard.ts`. Anyone gets the overall
+ * Exempt from API rate-limiting in `lib/api-guard.ts`, so the Hasura and Redis probes
+ * run at most once per `HEALTH_PROBE_TTL_MS` on each instance and every caller in
+ * between gets that round's answer. Anyone gets the overall
  * status (`200 healthy` / `503 degraded`) for uptime checks. Dependency latencies,
  * cache, analytics buffer and rate-limiter metrics are returned only to callers
  * that send `Authorization: Bearer <HEALTH_METRICS_TOKEN>`, because they show
@@ -90,8 +92,42 @@ async function probeHasura(): Promise<DependencyCheck> {
 		: { status: "ok", latencyMs };
 }
 
+/** How long one round of dependency probes answers every caller. */
+export const HEALTH_PROBE_TTL_MS = 15_000;
+
+interface ProbeRound {
+	readonly redis: DependencyCheck;
+	readonly hasura: DependencyCheck;
+	readonly checkedAt: number;
+}
+
+let lastRound: ProbeRound | null = null;
+let pendingRound: Promise<ProbeRound> | null = null;
+
+/** The latest probe round, probing again (once, for all callers) when it is stale. */
+function probeDependencies(): Promise<ProbeRound> {
+	if (lastRound && Date.now() - lastRound.checkedAt < HEALTH_PROBE_TTL_MS) {
+		return Promise.resolve(lastRound);
+	}
+	pendingRound ??= Promise.all([probeRedis(), probeHasura()])
+		.then(([redis, hasura]) => {
+			lastRound = { redis, hasura, checkedAt: Date.now() };
+			return lastRound;
+		})
+		.finally(() => {
+			pendingRound = null;
+		});
+	return pendingRound;
+}
+
+/** Forget the cached probe round (tests). */
+export function resetHealthProbes(): void {
+	lastRound = null;
+	pendingRound = null;
+}
+
 export default defineEventHandler(async (event) => {
-	const [redis, hasura] = await Promise.all([probeRedis(), probeHasura()]);
+	const { redis, hasura, checkedAt } = await probeDependencies();
 	const healthy = hasura.status === "ok";
 
 	setResponseHeader(event, "Cache-Control", "no-store");
@@ -110,6 +146,7 @@ export default defineEventHandler(async (event) => {
 		dependencies: {
 			hasura,
 			redis,
+			checkedAt: new Date(checkedAt).toISOString(),
 		},
 		cache: {
 			l1Entries: redirectCache.localSize,
