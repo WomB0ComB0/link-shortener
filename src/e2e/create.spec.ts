@@ -1,32 +1,49 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
-test("create-link page exposes the anonymous creation form", async ({ page }) => {
-	await page.goto("/create");
-	await page.waitForTimeout(2000);
-	await page.waitForTimeout(500);
+const SESSION_COOKIE = "links_session";
+// Shown once the page has hydrated and confirmed the session
+const SIGNED_IN_STATUS = "Signed in · links are saved to your account";
 
-	await expect(
-		page.getByRole("heading", { name: "Create Short Link" }),
-	).toBeVisible();
-	await expect(page.getByLabel("Master Password")).toBeVisible();
-	await expect(page.getByLabel("Original URL")).toBeVisible();
-	await expect(
-		page.getByRole("button", { name: "Create Short Link" }),
-	).toBeDisabled();
-});
+/**
+ * Sign the browser in: a session cookie for the app origin plus the `/api/auth/me`
+ * answer the page uses to decide that a user is signed in.
+ */
+async function signIn(page: Page): Promise<void> {
+	await page.context().addCookies([
+		{
+			name: SESSION_COOKIE,
+			value: "signed-session-token-123",
+			url: "http://127.0.0.1:3000",
+			httpOnly: true,
+			sameSite: "Lax",
+		},
+	]);
+	await page.route("**/api/auth/me", async (route) => {
+		await route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				id: "550e8400-e29b-41d4-a716-446655440000",
+				email: "user@example.com",
+				displayName: "Test User",
+				photoUrl: null,
+				createdAt: "2026-01-01T00:00:00.000Z",
+			}),
+		});
+	});
+}
 
-test("anonymous creation form accepts password and URL input", async ({
-	page,
-}) => {
-	await page.goto("/create");
+async function signOut(page: Page): Promise<void> {
+	await page.route("**/api/auth/me", async (route) => {
+		await route.fulfill({
+			status: 401,
+			contentType: "application/json",
+			body: JSON.stringify({ message: "Not authenticated" }),
+		});
+	});
+}
 
-	await page.locator("#masterPassword").fill("master-password");
-	await page.locator("#originalUrl").fill("https://example.com");
-	await expect(page.locator("#masterPassword")).toHaveValue("master-password");
-	await expect(page.locator("#originalUrl")).toHaveValue("https://example.com");
-});
-
-test("successful link creation renders the generated short link", async ({ page }) => {
+async function stubRecentLinks(page: Page): Promise<void> {
 	await page.route("**/api/links/public**", async (route) => {
 		await route.fulfill({
 			status: 200,
@@ -34,11 +51,70 @@ test("successful link creation renders the generated short link", async ({ page 
 			body: "[]",
 		});
 	});
+}
+
+test("signed-out visitors are told to sign in and cannot submit", async ({
+	page,
+}) => {
+	await signOut(page);
+	await stubRecentLinks(page);
+	let createCalls = 0;
 	await page.route("**/api/links/create", async (route) => {
-		expect(route.request().postDataJSON()).toEqual({
+		createCalls += 1;
+		await route.abort();
+	});
+
+	await page.goto("/create");
+
+	await expect(
+		page.getByRole("heading", { name: "Create Short Link" }),
+	).toBeVisible();
+	await expect(page.getByText("Sign in required")).toBeVisible();
+	const signInLink = page.getByRole("link", { name: "Sign in to create links" });
+	await expect(signInLink).toBeVisible();
+	await expect(signInLink).toHaveAttribute("href", "/auth");
+	await expect(page.locator("#masterPassword")).toHaveCount(0);
+
+	await page.locator("#originalUrl").fill("https://example.com");
+	const submit = page.getByRole("button", { name: "Create Short Link" });
+	await expect(submit).toBeDisabled();
+	await page.locator("#originalUrl").press("Enter");
+	await expect(submit).toBeDisabled();
+	expect(createCalls).toBe(0);
+});
+
+test("signed-in users see the form without a sign-in prompt", async ({
+	page,
+}) => {
+	await signIn(page);
+	await stubRecentLinks(page);
+
+	await page.goto("/create");
+
+	await expect(page.getByText(SIGNED_IN_STATUS)).toBeVisible();
+	await expect(page.getByText("Sign in required")).toHaveCount(0);
+	await expect(page.locator("#masterPassword")).toHaveCount(0);
+	const submit = page.getByRole("button", { name: "Create Short Link" });
+	await expect(submit).toBeDisabled();
+	await page.locator("#originalUrl").fill("https://example.com");
+	await expect(page.locator("#originalUrl")).toHaveValue("https://example.com");
+	await expect(submit).toBeEnabled();
+});
+
+test("successful link creation uses the session and renders the generated short link", async ({
+	page,
+}) => {
+	await signIn(page);
+	await stubRecentLinks(page);
+	await page.route("**/api/links/create", async (route) => {
+		const request = route.request();
+		expect(request.postDataJSON()).toEqual({
 			originalUrl: "https://example.com",
 		});
-		expect(route.request().headers()["x-master-password"]).toBe("master-password");
+		const headers = await request.allHeaders();
+		expect(headers["x-master-password"]).toBeUndefined();
+		expect(headers.authorization).toBeUndefined();
+		expect(headers.cookie).toContain(`${SESSION_COOKIE}=`);
 		await route.fulfill({
 			status: 200,
 			contentType: "application/json",
@@ -53,8 +129,7 @@ test("successful link creation renders the generated short link", async ({ page 
 	});
 
 	await page.goto("/create");
-	await page.waitForTimeout(2500);
-	await page.locator("#masterPassword").fill("master-password");
+	await expect(page.getByText(SIGNED_IN_STATUS)).toBeVisible();
 	await page.locator("#originalUrl").fill("https://example.com");
 	const submit = page.getByRole("button", { name: "Create Short Link" });
 	await expect(submit).toBeEnabled();
@@ -64,14 +139,11 @@ test("successful link creation renders the generated short link", async ({ page 
 	await expect(page.locator("input[readonly]")).toHaveValue(/\/abc123$/);
 });
 
-test("failed link creation keeps the form and displays the HTTP error", async ({ page }) => {
-	await page.route("**/api/links/public**", async (route) => {
-		await route.fulfill({
-			status: 200,
-			contentType: "application/json",
-			body: "[]",
-		});
-	});
+test("failed link creation keeps the form and displays the HTTP error", async ({
+	page,
+}) => {
+	await signIn(page);
+	await stubRecentLinks(page);
 	await page.route("**/api/links/create", async (route) => {
 		await route.fulfill({
 			status: 422,
@@ -81,8 +153,7 @@ test("failed link creation keeps the form and displays the HTTP error", async ({
 	});
 
 	await page.goto("/create");
-	await page.waitForTimeout(2500);
-	await page.locator("#masterPassword").fill("master-password");
+	await expect(page.getByText(SIGNED_IN_STATUS)).toBeVisible();
 	await page.locator("#originalUrl").fill("https://blocked.example");
 	const submit = page.getByRole("button", { name: "Create Short Link" });
 	await expect(submit).toBeEnabled();
@@ -95,13 +166,8 @@ test("failed link creation keeps the form and displays the HTTP error", async ({
 test("security violation renders risk score and per-stage check statuses", async ({
 	page,
 }) => {
-	await page.route("**/api/links/public**", async (route) => {
-		await route.fulfill({
-			status: 200,
-			contentType: "application/json",
-			body: "[]",
-		});
-	});
+	await signIn(page);
+	await stubRecentLinks(page);
 	await page.route("**/api/links/create", async (route) => {
 		await route.fulfill({
 			status: 403,
@@ -131,8 +197,7 @@ test("security violation renders risk score and per-stage check statuses", async
 	});
 
 	await page.goto("/create");
-	await page.waitForTimeout(2500);
-	await page.locator("#masterPassword").fill("master-password");
+	await expect(page.getByText(SIGNED_IN_STATUS)).toBeVisible();
 	await page.locator("#originalUrl").fill("https://paypa1.com/login");
 	const submit = page.getByRole("button", { name: "Create Short Link" });
 	await expect(submit).toBeEnabled();
@@ -148,37 +213,53 @@ test("security violation renders risk score and per-stage check statuses", async
 	).toBeVisible();
 });
 
-test("invalid master password error does not falsely mark security pipeline checks as blocked", async ({
+test("an expired session shows the sign-in prompt without marking pipeline checks as blocked", async ({
 	page,
 }) => {
-	await page.route("**/api/links/public**", async (route) => {
-		await route.fulfill({
-			status: 200,
-			contentType: "application/json",
-			body: "[]",
-		});
+	await stubRecentLinks(page);
+	let signedIn = true;
+	await page.route("**/api/auth/me", async (route) => {
+		await route.fulfill(
+			signedIn
+				? {
+						status: 200,
+						contentType: "application/json",
+						body: JSON.stringify({
+							id: "550e8400-e29b-41d4-a716-446655440000",
+							email: "user@example.com",
+						}),
+					}
+				: {
+						status: 401,
+						contentType: "application/json",
+						body: JSON.stringify({ message: "Not authenticated" }),
+					},
+		);
 	});
 	await page.route("**/api/links/create", async (route) => {
+		signedIn = false;
 		await route.fulfill({
-			status: 403,
+			status: 401,
 			contentType: "application/json",
 			body: JSON.stringify({
-				statusCode: 403,
-				statusMessage: "Forbidden",
-				message: "Invalid master password",
+				statusCode: 401,
+				statusMessage: "Unauthorized",
+				message:
+					"Authentication required: sign in, or send a Bearer session token or sk_ API key",
 			}),
 		});
 	});
 
 	await page.goto("/create");
-	await page.waitForTimeout(2500);
-	await page.locator("#masterPassword").fill("wrong-password");
+	await expect(page.getByText(SIGNED_IN_STATUS)).toBeVisible();
 	await page.locator("#originalUrl").fill("https://mikeodnis.dev/projects");
 	const submit = page.getByRole("button", { name: "Create Short Link" });
 	await expect(submit).toBeEnabled();
 	await submit.click();
 
-	await expect(page.getByText(/Invalid master password/)).toBeVisible();
+	await expect(page.getByText(/HTTP 401/)).toBeVisible();
+	await expect(page.getByText("Sign in required")).toBeVisible();
+	await expect(submit).toBeDisabled();
 	await expect(
 		page.locator("li", { hasText: "URL format & SSRF guard" }).getByText("Valid syntax"),
 	).toBeVisible();

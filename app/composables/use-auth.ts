@@ -85,6 +85,8 @@ export function useAuth() {
 	return {
 		currentUser,
 		isAuthenticated,
+		/** True once the session lookup has finished, signed in or not. */
+		sessionChecked: computed(() => sessionChecked.value),
 		syncFromStorage,
 		refreshUser,
 		setSession,
