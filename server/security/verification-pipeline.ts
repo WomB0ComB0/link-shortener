@@ -48,6 +48,7 @@ import {
 import {
 	checkMalware,
 	checkSuspiciousPatterns,
+	clearSafeBrowsingCache,
 	MalwareCheckResult,
 } from "./malware-checker";
 import { detectPhishing, PhishingCheckResult } from "./phishing-detector";
@@ -1111,6 +1112,7 @@ function createBlockedHttpSecurityResult(
  */
 export function clearVerificationCache() {
 	verificationCache.flushAll();
+	clearSafeBrowsingCache();
 	clearThreatIntelCache();
 	clearDomainIntelCache();
 }
