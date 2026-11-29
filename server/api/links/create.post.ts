@@ -29,8 +29,8 @@ import {
 	encodeSync,
 } from "../../../server/schemas/index";
 import {
-	isSafeBrowsingRequired,
 	type LinkVerificationResult,
+	SAFE_BROWSING_UNAVAILABLE,
 	verifyLink,
 } from "../../../server/security/verification-pipeline";
 import { executeMutation } from "../../../server/utils/graphql";
@@ -74,8 +74,12 @@ function isValidAdminBypass(event: Parameters<typeof getHeader>[0]): boolean {
 }
 
 function summarizeVerification(verification: LinkVerificationResult) {
+	const degradedChecks = verification.summary.degradedChecks ?? [];
+	const safeBrowsingSkipped = degradedChecks.includes(SAFE_BROWSING_UNAVAILABLE);
 	return {
 		isVerified: verification.isVerified,
+		// Checks that could not answer; the link passed on the remaining ones
+		degradedChecks,
 		overallRisk: verification.overallRisk,
 		riskScore: verification.riskScore,
 		securityGrade: verification.checks.httpSecurityCheck?.securityGrade ?? "N/A",
@@ -108,8 +112,9 @@ function summarizeVerification(verification: LinkVerificationResult) {
 			malware: {
 				passed:
 					(verification.checks.malwareCheck?.threats?.length ?? 0) === 0 &&
-					(!isSafeBrowsingRequired() ||
+					(safeBrowsingSkipped ||
 						(verification.checks.malwareCheck?.errors?.length ?? 0) === 0),
+				degraded: safeBrowsingSkipped,
 				warnings:
 					(verification.checks.malwareCheck?.warnings?.length ?? 0) +
 					(verification.checks.malwareCheck?.errors?.length ?? 0),

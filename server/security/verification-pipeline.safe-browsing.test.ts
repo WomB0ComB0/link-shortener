@@ -12,6 +12,7 @@ import {
 	clearVerificationCache,
 	getCacheStats,
 	isSafeBrowsingRequired,
+	SAFE_BROWSING_UNAVAILABLE,
 	verifyLink,
 } from "./verification-pipeline";
 
@@ -50,44 +51,81 @@ describe("Safe Browsing failure policy", () => {
 		vi.unstubAllEnvs();
 	});
 
-	it("requires Safe Browsing unless explicitly turned off", () => {
-		expect(isSafeBrowsingRequired({})).toBe(true);
-		expect(isSafeBrowsingRequired({ SECURITY_REQUIRE_SAFE_BROWSING: "true" })).toBe(
-			true,
-		);
+	it("requires Safe Browsing only when explicitly turned on", () => {
+		expect(isSafeBrowsingRequired({})).toBe(false);
 		expect(isSafeBrowsingRequired({ SECURITY_REQUIRE_SAFE_BROWSING: "" })).toBe(
-			true,
+			false,
 		);
 		expect(
-			isSafeBrowsingRequired({ SECURITY_REQUIRE_SAFE_BROWSING: " FALSE " }),
+			isSafeBrowsingRequired({ SECURITY_REQUIRE_SAFE_BROWSING: "false" }),
 		).toBe(false);
+		expect(
+			isSafeBrowsingRequired({ SECURITY_REQUIRE_SAFE_BROWSING: " TRUE " }),
+		).toBe(true);
 	});
 
-	it("blocks a URL when the lookup fails and the variable is unset", async () => {
+	it("passes a URL on the remaining checks, flagged and logged, when the lookup fails", async () => {
 		vi.stubEnv("SECURITY_REQUIRE_SAFE_BROWSING", undefined);
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+		try {
+			const result = await verifyLink("https://example.com/page?t=1", ONLY_MALWARE);
+
+			expect(checkMalware).toHaveBeenCalledTimes(1);
+			expect(result.isVerified).toBe(true);
+			expect(result.summary.totalErrors).toBe(0);
+			expect(result.summary.totalWarnings).toBeGreaterThan(0);
+			expect(result.summary.degradedChecks).toEqual([SAFE_BROWSING_UNAVAILABLE]);
+			expect(logged).toHaveBeenCalledTimes(1);
+			const line = JSON.stringify(logged.mock.calls[0]);
+			expect(line).toContain("[security] Safe Browsing unavailable");
+			// The URL (and any token in it) stays out of the log
+			expect(line).not.toContain("example.com");
+		} finally {
+			logged.mockRestore();
+		}
+	});
+
+	it("blocks a URL when the lookup fails and Safe Browsing is required", async () => {
+		vi.stubEnv("SECURITY_REQUIRE_SAFE_BROWSING", "true");
 
 		const result = await verifyLink("https://example.com/page", ONLY_MALWARE);
 
-		expect(checkMalware).toHaveBeenCalledTimes(1);
 		expect(result.isVerified).toBe(false);
 		expect(result.summary.totalErrors).toBeGreaterThan(0);
+		expect(result.summary.degradedChecks).toBeUndefined();
 	});
 
-	it("downgrades lookup failures to warnings only when set to false", async () => {
-		vi.stubEnv("SECURITY_REQUIRE_SAFE_BROWSING", "false");
+	it("keeps a result without Safe Browsing only briefly, then looks it up again", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const { skipCache: _skip, ...cached } = ONLY_MALWARE;
+			await verifyLink("https://example.com/retry", cached);
+			await verifyLink("https://example.com/retry", cached);
+			expect(checkMalware).toHaveBeenCalledTimes(1);
 
-		const result = await verifyLink("https://example.com/page", ONLY_MALWARE);
-
-		expect(result.isVerified).toBe(true);
-		expect(result.summary.totalErrors).toBe(0);
-		expect(
-			result.checks.malwareCheck.errors.length +
-				result.summary.totalWarnings,
-		).toBeGreaterThan(0);
+			checkMalware.mockImplementation(
+				async (url: string) =>
+					new MalwareCheckResult({
+						isSafe: true,
+						url,
+						threats: [],
+						checkedBy: ["Google Safe Browsing"],
+						errors: [],
+						warnings: [],
+						checkTime: 1,
+					}),
+			);
+			vi.advanceTimersByTime(61_000);
+			const fresh = await verifyLink("https://example.com/retry", cached);
+			expect(checkMalware).toHaveBeenCalledTimes(2);
+			expect(fresh.summary.degradedChecks).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("caches URLs that differ only by fragment under one entry", async () => {
-		vi.stubEnv("SECURITY_REQUIRE_SAFE_BROWSING", "false");
 		const { skipCache: _skip, ...cached } = ONLY_MALWARE;
 
 		await verifyLink("https://example.com/doc#one", cached);

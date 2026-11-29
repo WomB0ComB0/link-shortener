@@ -202,11 +202,64 @@ describe("PATCH /api/links/update", () => {
 			expect.any(Object),
 		);
 		expect(res.isActive).toBe(false);
+		expect(res).not.toHaveProperty("degradedChecks");
 		expect(invalidateRedirectCache).toHaveBeenCalledWith([
 			"abc1234",
 			"promo",
 			"abc1234",
 			"promo",
 		]);
+	});
+
+	it("reports checks that could not answer when a new destination passed without them", async () => {
+		readBody.mockResolvedValueOnce({
+			id: LINK_ID,
+			originalUrl: "https://example.org/next",
+		});
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com/old",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+		verifyLink.mockResolvedValueOnce({
+			isVerified: true,
+			overallRisk: "low",
+			riskScore: 10,
+			summary: { criticalIssues: [], degradedChecks: ["safe-browsing"] },
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: {
+				update_short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.org/next",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		const res = await updateHandler({
+			context: { user: { id: "owner-1" } },
+		} as never);
+
+		expect(res).toMatchObject({
+			originalUrl: "https://example.org/next",
+			degradedChecks: ["safe-browsing"],
+		});
 	});
 });

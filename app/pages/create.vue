@@ -321,6 +321,22 @@
 						</button>
 					</div>
 
+					<p
+						v-if="safeBrowsingSkipped"
+						role="status"
+						class="flex items-start gap-2 tile-meta text-ongoing"
+					>
+						<UIcon
+							name="i-heroicons-exclamation-triangle"
+							class="mt-0.5 size-3.5 shrink-0"
+							aria-hidden="true"
+						/>
+						<span>
+							Google Safe Browsing was unavailable, so this link passed on the
+							other checks only.
+						</span>
+					</p>
+
 					<div
 						class="flex flex-col gap-2 tile-meta text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
 					>
@@ -513,12 +529,15 @@ interface VerificationSummaryView {
 	readonly riskScore: number;
 	readonly securityGrade?: string;
 	readonly domainAgeDays?: number | null;
+	/** Checks that could not answer; the link passed on the remaining ones. */
+	readonly degradedChecks?: readonly string[];
 	readonly checks?: Record<
 		string,
 		{
 			readonly passed: boolean;
 			readonly warnings: number;
 			readonly grade?: string;
+			readonly degraded?: boolean;
 		}
 	>;
 }
@@ -659,6 +678,15 @@ const pipelineChecks = computed<readonly PipelineCheckView[]>(() => {
 
 		const stageReport = lastVerification.value?.checks?.[check.id];
 		if (stageReport) {
+			if (stageReport.degraded) {
+				return {
+					...check,
+					tone: "ongoing" as const,
+					pulse: false,
+					status: "Unavailable",
+					statusClass: "text-ongoing",
+				};
+			}
 			if (!stageReport.passed) {
 				return {
 					...check,
@@ -732,6 +760,11 @@ const pipelineChecks = computed<readonly PipelineCheckView[]>(() => {
 		};
 	});
 });
+
+// Safe Browsing could not answer, so the link passed on the remaining checks
+const safeBrowsingSkipped = computed(
+	() => lastVerification.value?.degradedChecks?.includes("safe-browsing") ?? false,
+);
 
 const shortLinkUrl = computed(() => {
 	if (!result.value) return "";

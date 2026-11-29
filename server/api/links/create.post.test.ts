@@ -23,7 +23,7 @@ vi.mock("h3", () => ({
 }));
 vi.mock("../../../server/security/verification-pipeline", () => ({
 	verifyLink,
-	isSafeBrowsingRequired: () => true,
+	SAFE_BROWSING_UNAVAILABLE: "safe-browsing",
 }));
 vi.mock("../../../server/utils/graphql", () => ({
 	executeMutation,
@@ -260,6 +260,44 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 			expect.objectContaining({ isPublic: true }),
 		);
 		expect(created).toMatchObject({ isPublic: true });
+	});
+
+	it("creates the link with a degraded flag when Safe Browsing could not answer", async () => {
+		const verification = safeVerification();
+		verifyLink.mockResolvedValueOnce({
+			...verification,
+			checks: {
+				...verification.checks,
+				malwareCheck: {
+					isSafe: false,
+					threats: [],
+					errors: ["Safe Browsing API rate limit exceeded"],
+					warnings: [],
+				},
+			},
+			summary: { ...verification.summary, degradedChecks: ["safe-browsing"] },
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: {
+				insert_short_links_one: {
+					id: "550e8400-e29b-41d4-a716-446655440003",
+					original_url: "https://example.com/page",
+					short_url: "my-alias",
+					custom_alias: "my-alias",
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		const created = await createLinkHandler(makeEvent());
+
+		expect(created).toMatchObject({
+			verification: {
+				degradedChecks: ["safe-browsing"],
+				checks: { malware: { passed: true, degraded: true, warnings: 1 } },
+			},
+		});
 	});
 
 	it("rejects a non-boolean isPublic", async () => {

@@ -104,7 +104,7 @@ The complete template is in [`.env.example`](./.env.example). Key variables:
 | `JWT_SECRET` | Secret used to sign and verify session tokens |
 | `GOOGLE_SAFE_BROWSING_API_KEY` | Optional Google Safe Browsing v4 malware/phishing scanning |
 | `URLHAUS_AUTH_KEY` | Optional Abuse.ch URLhaus Auth-Key (complements zero-key Cloudflare/Quad9 DNSBLs) |
-| `SECURITY_REQUIRE_SAFE_BROWSING` | Safe Browsing lookup failures (quota, timeout, outage) block the link by default; set `false` to treat them as warnings. Quota exhaustion is logged as `[security] Safe Browsing quota exceeded (HTTP 429)` |
+| `SECURITY_REQUIRE_SAFE_BROWSING` | When a Safe Browsing lookup fails (quota, timeout, outage), the link is judged on the remaining checks and created with `verification.degradedChecks: ["safe-browsing"]` (destination updates return `degradedChecks`), and the server logs `[security] Safe Browsing unavailable; ...`. Set `true` to refuse links instead while the lookup is down. Quota exhaustion is also logged as `[security] Safe Browsing quota exceeded (HTTP 429)`; alert on both lines |
 | `ADMIN_BYPASS_SECRET` | Optional server-side verification bypass secret (`>= 16` chars, constant-time verified) |
 | `TRUSTED_PROXY` | Proxy whose client-IP header is trusted: `vercel`, `cloudflare`, `traefik` or `none` (see below) |
 | `HEALTH_METRICS_TOKEN` | Optional bearer token (`>= 32` chars) that unlocks dependency and rate-limiter metrics on `/api/health`; without it the endpoint returns only the overall status |

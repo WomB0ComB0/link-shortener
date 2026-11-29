@@ -85,6 +85,8 @@ export default defineEventHandler(async (event) => {
 	}
 
 	const changes: Record<string, unknown> = {};
+	// Checks that could not answer while re-verifying (the link passed on the rest)
+	let degradedChecks: readonly string[] = [];
 
 	if (body.originalUrl !== undefined) {
 		const normalized = normalizeDestinationUrl(body.originalUrl);
@@ -107,6 +109,7 @@ export default defineEventHandler(async (event) => {
 			});
 		}
 		changes.original_url = normalized;
+		degradedChecks = verification.summary.degradedChecks ?? [];
 	}
 
 	if (body.isActive !== undefined) {
@@ -165,5 +168,6 @@ export default defineEventHandler(async (event) => {
 		isPublic: updated.is_public === true,
 		expiresAt: updated.expires_at ?? undefined,
 		createdAt: updated.created_at,
+		...(degradedChecks.length > 0 ? { degradedChecks } : {}),
 	};
 });

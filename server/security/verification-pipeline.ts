@@ -63,6 +63,15 @@ import { UrlValidationResult, validateUrl } from "./url-validator";
 // Cache verification results for 1 hour
 const verificationCache = new NodeCache({ stdTTL: 3600 });
 
+/**
+ * Seconds to keep a result whose Safe Browsing lookup failed, so the URL is checked
+ * with Safe Browsing again soon after the lookup recovers.
+ */
+const DEGRADED_RESULT_TTL_SECONDS = 60;
+
+/** `summary.degradedChecks` entry when the Safe Browsing lookup could not answer. */
+export const SAFE_BROWSING_UNAVAILABLE = "safe-browsing";
+
 // Effect Schema for verification options
 export class VerificationOptions extends S.Class<VerificationOptions>(
 	"VerificationOptions",
@@ -137,6 +146,11 @@ export class LinkVerificationResult extends S.Class<LinkVerificationResult>(
 		totalWarnings: S.Number,
 		criticalIssues: S.Array(S.String),
 		recommendations: S.Array(S.String),
+		/**
+		 * External checks that could not answer and were skipped, so the URL passed on
+		 * the remaining checks (for example `SAFE_BROWSING_UNAVAILABLE`).
+		 */
+		degradedChecks: S.optional(S.Array(S.String)),
 	}),
 	metadata: S.Struct({
 		verifiedAt: S.Date,
@@ -147,14 +161,16 @@ export class LinkVerificationResult extends S.Class<LinkVerificationResult>(
 
 /**
  * Whether a failed Safe Browsing lookup (quota exhausted, timeout, outage) blocks
- * the link. On by default, so burning the lookup quota cannot wave URLs through;
- * set `SECURITY_REQUIRE_SAFE_BROWSING=false` to treat lookup errors as warnings.
+ * the link. Off by default: the URL is then judged on the remaining checks, flagged
+ * in `summary.degradedChecks`, and the server logs
+ * `[security] Safe Browsing unavailable` so the outage can be alerted on. Set
+ * `SECURITY_REQUIRE_SAFE_BROWSING=true` to refuse links while the lookup is down.
  * Without an API key there is no lookup and so no error.
  */
 export function isSafeBrowsingRequired(
 	env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
-	return env.SECURITY_REQUIRE_SAFE_BROWSING?.trim().toLowerCase() !== "false";
+	return env.SECURITY_REQUIRE_SAFE_BROWSING?.trim().toLowerCase() === "true";
 }
 
 /** Cache identity of a URL: parsed and without its fragment, which no check sees. */
@@ -438,6 +454,14 @@ export async function verifyLink(
 	const malwareHardFailed =
 		hasConfirmedMalwareThreat ||
 		(requireSafeBrowsing && hasExternalMalwareFeedError);
+	const safeBrowsingSkipped = hasExternalMalwareFeedError && !malwareHardFailed;
+	if (safeBrowsingSkipped) {
+		// One alertable line per verification; the URL itself is never logged
+		console.error(
+			"[security] Safe Browsing unavailable; judging the URL on the remaining checks",
+			{ reason: malwareCheck.errors[0] },
+		);
+	}
 
 	// Collect all errors and warnings
 	const allErrors = [
@@ -591,6 +615,9 @@ export async function verifyLink(
 			totalWarnings: allWarnings.length,
 			criticalIssues,
 			recommendations,
+			...(safeBrowsingSkipped
+				? { degradedChecks: [SAFE_BROWSING_UNAVAILABLE] }
+				: {}),
 		},
 		metadata: {
 			verifiedAt: new Date(),
@@ -599,8 +626,12 @@ export async function verifyLink(
 		},
 	});
 
-	// Cache the result under option-scoped key
-	verificationCache.set(cacheKey, result);
+	// Cache the result under option-scoped key; briefly when Safe Browsing failed
+	if (hasExternalMalwareFeedError) {
+		verificationCache.set(cacheKey, result, DEGRADED_RESULT_TTL_SECONDS);
+	} else {
+		verificationCache.set(cacheKey, result);
+	}
 
 	return result;
 }
