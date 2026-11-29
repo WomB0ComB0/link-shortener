@@ -194,8 +194,9 @@
 						<span>
 							<span class="block tile-label text-foreground">List on the public feed</span>
 							<span class="mt-0.5 block tile-meta text-muted-foreground">
-								Off by default. Public links appear on the home page, with the
-								destination's query string and fragment removed.
+								Off by default. Public links are listed on the home page, and anyone
+								who opens one reaches the full destination URL, including any token
+								in it. Leave this off for private or secret links.
 							</span>
 						</span>
 					</label>
