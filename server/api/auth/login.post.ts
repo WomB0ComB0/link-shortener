@@ -93,18 +93,16 @@ export default defineEventHandler(async (event) => {
 			});
 		}
 
-		const users = data?.users || [];
+		const user = data?.users?.[0];
 
 		// Check if user exists (run dummy scrypt verification to prevent timing enumeration)
-		if (users.length === 0) {
+		if (!user) {
 			verifyPassword(password, DUMMY_PASSWORD_HASH);
 			throw createError({
 				statusCode: 401,
 				statusMessage: "Invalid email or password",
 			});
 		}
-
-		const user = users[0];
 
 		// Verify password
 		const isPasswordValid = await verifyPassword(password, user.password_hash);
