@@ -19,5 +19,6 @@ export * from "./use-command-palette";
 export * from "./use-copy-to-clipboard";
 export * from "./use-fetcher";
 export * from "./use-link-health";
+export * from "./use-link-visibility";
 export * from "./use-page-seo";
 export * from "./use-persisted-id";

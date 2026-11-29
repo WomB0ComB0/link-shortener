@@ -55,7 +55,10 @@
 				:key="link.id"
 				:link="link"
 				:show-analytics="showAnalytics"
+				:can-change-visibility="canChangeVisibility"
+				:visibility-busy="visibilityBusyIds?.has(link.id) ?? false"
 				@view-analytics="handleViewAnalytics"
+				@change-visibility="emit('changeVisibility', $event)"
 			/>
 		</template>
 
@@ -84,13 +87,23 @@ withDefaults(
 		showAnalytics?: boolean;
 		loading?: boolean;
 		skeletonCount?: number;
+		/** Show each card's public-feed switch (the owner's own links only). */
+		canChangeVisibility?: boolean;
+		/** Links whose visibility change is being saved. */
+		visibilityBusyIds?: ReadonlySet<string>;
 	}>(),
 	{
 		showAnalytics: false,
 		loading: false,
 		skeletonCount: 6,
+		canChangeVisibility: false,
+		visibilityBusyIds: undefined,
 	},
 );
+
+const emit = defineEmits<{
+	changeVisibility: [request: { id: string; isPublic: boolean }];
+}>();
 
 const showAnalyticsModal = ref(false);
 const selectedLink = ref<{ id: string; shortUrl: string } | null>(null);

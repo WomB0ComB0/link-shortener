@@ -52,6 +52,30 @@
 			/>
 		</template>
 
+		<!-- A visibility change failed and was undone -->
+		<div
+			v-if="visibilityError"
+			role="alert"
+			class="mb-4 flex items-start justify-between gap-3 rounded-tile border border-down/30 bg-down-tint p-4 text-body-sm text-down"
+		>
+			<div class="flex items-start gap-2.5">
+				<UIcon
+					name="i-heroicons-exclamation-circle"
+					class="mt-0.5 size-4 shrink-0"
+					aria-hidden="true"
+				/>
+				<span>{{ visibilityError }}</span>
+			</div>
+			<button
+				type="button"
+				class="shrink-0 cursor-pointer rounded p-0.5 text-down/80 transition-colors hover:text-down"
+				aria-label="Dismiss error"
+				@click="visibilityError = ''"
+			>
+				<UIcon name="i-heroicons-x-mark" class="size-4" aria-hidden="true" />
+			</button>
+		</div>
+
 		<!-- Error State -->
 		<DataErrorCard
 			v-if="loadError && !loading"
@@ -68,6 +92,9 @@
 			:show-analytics="true"
 			:loading="loading"
 			:skeleton-count="6"
+			:can-change-visibility="true"
+			:visibility-busy-ids="visibilityBusyIds"
+			@change-visibility="handleVisibilityChange"
 		/>
 
 		<!-- Empty State -->
@@ -91,20 +118,127 @@
 				</NuxtLink>
 			</div>
 		</div>
+
+		<!-- Listing a link publicly shows its destination to anyone: confirm first -->
+		<UModal
+			v-model:open="confirmPublicOpen"
+			title="List this link publicly?"
+			:description="pendingPublicLink ? `/${pendingPublicLink.shortUrl}` : ''"
+			:ui="{
+				overlay: 'bg-canvas/75 backdrop-blur-sm',
+				content:
+					'rounded-tile border border-hairline bg-surface-2 text-foreground shadow-raised divide-y divide-hairline',
+				header: 'px-5 py-4',
+				body: 'px-5 py-5',
+				footer: 'px-5 py-4',
+				title: 'tile-title-lg text-foreground',
+				description: 'mono-token text-brand-ink mt-1',
+			}"
+		>
+			<template #body>
+				<div class="space-y-3 text-body-sm text-muted-foreground">
+					<p>
+						It will be listed on the home page, and anyone who opens it reaches
+						the full destination URL:
+					</p>
+					<code
+						class="mono-token block break-all rounded-md border border-hairline bg-canvas px-3 py-2 text-foreground"
+					>
+						{{ pendingPublicLink?.originalUrl }}
+					</code>
+					<p>Leave it private if that URL holds a token or anything secret.</p>
+				</div>
+			</template>
+
+			<template #footer>
+				<div class="flex w-full justify-end gap-2">
+					<button
+						type="button"
+						class="console-btn console-btn-outline"
+						@click="pendingPublicLink = null"
+					>
+						Keep private
+					</button>
+					<button
+						type="button"
+						class="console-btn console-btn-primary"
+						@click="confirmListPublicly"
+					>
+						<UIcon name="i-heroicons-globe-alt" class="size-4 shrink-0" aria-hidden="true" />
+						<span>List publicly</span>
+					</button>
+				</div>
+			</template>
+		</UModal>
 	</PageShell>
 </template>
 
 <script lang="ts" setup>
 import { computed, onMounted, ref } from "vue";
-import { useAuth, useFetcher } from "../composables";
+import { useAuth, useFetcher, useLinkVisibility } from "../composables";
 import { PAGE_CARDS } from "../constants/page-cards";
 
-const { get: fetchGet, FetcherError } = useFetcher();
+const { get: fetchGet, patch: fetchPatch, FetcherError } = useFetcher();
 const { isAuthenticated, logout, syncFromStorage } = useAuth();
 const router = useRouter();
 const userLinks = ref<any[]>([]);
 const loading = ref(true);
 const loadError = ref("");
+
+const {
+	busyIds: visibilityBusyIds,
+	error: visibilityError,
+	setVisibility,
+} = useLinkVisibility(userLinks, (id, isPublic) =>
+	fetchPatch<{ isPublic?: boolean }>(
+		"/api/links/update",
+		{ id, isPublic },
+		{ retries: 0, timeout: 10000 },
+	),
+);
+
+/** The link waiting for the owner to confirm listing it publicly. */
+const pendingPublicLink = ref<{
+	id: string;
+	shortUrl: string;
+	originalUrl: string;
+} | null>(null);
+
+const confirmPublicOpen = computed({
+	get: () => pendingPublicLink.value !== null,
+	set: (open: boolean) => {
+		if (!open) pendingPublicLink.value = null;
+	},
+});
+
+async function changeVisibility(id: string, isPublic: boolean) {
+	const result = await setVisibility(id, isPublic);
+	if (
+		!result.ok &&
+		result.error instanceof FetcherError &&
+		result.error.status === 401
+	) {
+		await handleLogout();
+	}
+}
+
+// Listing asks first, since it shows the destination to anyone; unlisting does not
+function handleVisibilityChange(request: { id: string; isPublic: boolean }) {
+	if (!request.isPublic) {
+		void changeVisibility(request.id, false);
+		return;
+	}
+	const link = userLinks.value.find((candidate) => candidate.id === request.id);
+	pendingPublicLink.value = link
+		? { id: link.id, shortUrl: link.shortUrl, originalUrl: link.originalUrl }
+		: null;
+}
+
+async function confirmListPublicly() {
+	const link = pendingPublicLink.value;
+	pendingPublicLink.value = null;
+	if (link) await changeVisibility(link.id, true);
+}
 
 const totalClicks = computed(() =>
 	userLinks.value.reduce(

@@ -115,8 +115,39 @@
 						<span>Custom</span>
 					</span>
 
+					<!-- Owner's public-feed switch -->
+					<button
+						v-if="canChangeVisibility"
+						type="button"
+						role="switch"
+						:aria-checked="link.isPublic === true"
+						:aria-busy="visibilityBusy || undefined"
+						:disabled="visibilityBusy"
+						:title="
+							link.isPublic
+								? 'Listed on the public feed: anyone can open the full destination. Switch off to make it private.'
+								: 'Private: only you see it. Switch on to list it on the public feed.'
+						"
+						class="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-1.5 mono-token transition-colors duration-(--motion-fast) ease-standard hover:bg-surface-2 disabled:cursor-wait disabled:opacity-60"
+						:class="link.isPublic ? 'text-brand-ink' : 'text-muted-foreground hover:text-foreground'"
+						@click="requestVisibilityChange"
+					>
+						<span
+							aria-hidden="true"
+							class="relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full border transition-colors duration-(--motion-fast) ease-standard"
+							:class="link.isPublic ? 'border-brand-ink/50 bg-brand-subtle' : 'border-hairline-strong bg-surface-2'"
+						>
+							<span
+								class="absolute left-px size-2.5 rounded-full transition-transform duration-(--motion-fast) ease-standard"
+								:class="link.isPublic ? 'translate-x-2.5 bg-brand-ink' : 'translate-x-0 bg-faint'"
+							/>
+						</span>
+						<span>Public</span>
+						<span class="sr-only">listing for /{{ link.shortUrl }}</span>
+					</button>
+
 					<span
-						v-if="link.isPublic"
+						v-else-if="link.isPublic"
 						class="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface-2 px-1.5 py-0.5 mono-token text-muted-foreground"
 						title="Listed on the public feed"
 					>
@@ -145,12 +176,17 @@ const props = defineProps<{
 		isPublic?: boolean;
 	};
 	showAnalytics?: boolean;
+	/** Show the owner's public-feed switch (on the owner's own links only). */
+	canChangeVisibility?: boolean;
+	/** A visibility change for this link is being saved. */
+	visibilityBusy?: boolean;
 }>();
 
-const emit =
-	defineEmits<
-		(e: "viewAnalytics", link: { id: string; shortUrl: string }) => void
-	>();
+const emit = defineEmits<{
+	viewAnalytics: [link: { id: string; shortUrl: string }];
+	/** The owner asked to list (`isPublic: true`) or unlist the link. */
+	changeVisibility: [request: { id: string; isPublic: boolean }];
+}>();
 
 const copied = ref(false);
 const { copyToClipboard } = useCopyToClipboard();
@@ -165,6 +201,13 @@ function copyLink(shortUrl: string) {
 	setTimeout(() => {
 		copied.value = false;
 	}, 2000);
+}
+
+function requestVisibilityChange() {
+	emit("changeVisibility", {
+		id: props.link.id,
+		isPublic: props.link.isPublic !== true,
+	});
 }
 
 function openAnalytics() {
