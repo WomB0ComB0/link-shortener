@@ -28,6 +28,7 @@ declare global {
 			GOOGLE_SAFE_BROWSING_API_KEY: string;
 			URLHAUS_AUTH_KEY?: string;
 			ADMIN_BYPASS_SECRET: string;
+			HEALTH_METRICS_TOKEN?: string;
 			SECURITY_VERIFICATION_ENABLED: string;
 			SECURITY_CACHE_TTL: string;
 			SECURITY_CHECK_TIMEOUT: string;
