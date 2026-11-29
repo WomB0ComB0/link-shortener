@@ -200,6 +200,41 @@
 						</span>
 					</label>
 
+					<!-- Session lookup failed without an answer -->
+					<div
+						v-if="showSessionRetry"
+						role="status"
+						class="flex flex-col gap-3 rounded-tile border border-hairline bg-surface-2 p-4 sm:flex-row sm:items-center sm:justify-between"
+					>
+						<div class="flex items-start gap-2.5">
+							<UIcon
+								name="i-heroicons-signal-slash"
+								class="mt-0.5 size-4 shrink-0 text-faint"
+								aria-hidden="true"
+							/>
+							<div>
+								<p class="tile-label text-foreground">Could not check your session</p>
+								<p class="mt-0.5 tile-meta text-muted-foreground">
+									The connection or the server failed. Try again in a moment.
+								</p>
+							</div>
+						</div>
+						<button
+							type="button"
+							class="console-btn console-btn-outline shrink-0"
+							:disabled="retryingSession"
+							@click="retrySessionCheck"
+						>
+							<UIcon
+								name="i-heroicons-arrow-path"
+								class="size-4 shrink-0"
+								:class="retryingSession && 'animate-spin'"
+								aria-hidden="true"
+							/>
+							<span>Retry</span>
+						</button>
+					</div>
+
 					<!-- Sign-in prompt (signed-out visitors) -->
 					<div
 						v-if="showSignInPrompt"
@@ -458,8 +493,13 @@ import { useAuth, useCopyToClipboard, useFetcher } from "../composables";
 import { PAGE_CARDS } from "../constants/page-cards";
 
 const { get: fetchGet, post: fetchPost, FetcherError } = useFetcher();
-const { isAuthenticated, sessionChecked, syncFromStorage, refreshUser } =
-	useAuth();
+const {
+	isAuthenticated,
+	sessionChecked,
+	sessionError,
+	syncFromStorage,
+	refreshUser,
+} = useAuth();
 
 const originalUrl = ref("");
 const customAlias = ref("");
@@ -544,13 +584,30 @@ const canSubmit = computed(
 		Boolean(originalUrl.value.trim()),
 );
 
-// Only prompt once the session lookup has finished, so signed-in users see no flash
+// Only prompt once the session lookup has answered, so signed-in users see no flash
 const showSignInPrompt = computed(
-	() => sessionChecked.value && !isAuthenticated.value,
+	() => sessionChecked.value && !isAuthenticated.value && !sessionError.value,
 );
+
+// The lookup failed (network, 5xx): offer a retry rather than telling a possibly
+// signed-in user to sign in
+const showSessionRetry = computed(
+	() => sessionError.value && !isAuthenticated.value,
+);
+const retryingSession = ref(false);
+
+async function retrySessionCheck(): Promise<void> {
+	retryingSession.value = true;
+	try {
+		await refreshUser();
+	} finally {
+		retryingSession.value = false;
+	}
+}
 
 const sessionStatus = computed(() => {
 	if (isAuthenticated.value) return "Signed in · links are saved to your account";
+	if (sessionError.value) return "Could not check your session";
 	if (!sessionChecked.value) return "Checking your session…";
 	return "Sign in to create short links";
 });

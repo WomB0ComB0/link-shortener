@@ -28,6 +28,8 @@ export interface AuthUser {
 export function useAuth() {
 	const currentUser = useState<AuthUser | null>("auth_user", () => null);
 	const sessionChecked = useState<boolean>("auth_checked", () => false);
+	// The last session lookup failed for a reason other than 401 (network, 5xx)
+	const sessionError = useState<boolean>("auth_check_failed", () => false);
 	const { get: fetchGet, post: fetchPost, FetcherError } = useFetcher();
 
 	const isAuthenticated = computed(() => Boolean(currentUser.value));
@@ -42,13 +44,19 @@ export function useAuth() {
 			});
 			currentUser.value = user;
 			sessionChecked.value = true;
+			sessionError.value = false;
 			return user;
 		} catch (err) {
 			if (err instanceof FetcherError && err.status === 401) {
 				currentUser.value = null;
+				sessionChecked.value = true;
+				sessionError.value = false;
+				return null;
 			}
-			sessionChecked.value = true;
-			return null;
+			// Network error or 5xx: whether the user is signed in is unknown, so keep the
+			// current state and let the page offer a retry instead of "sign in"
+			sessionError.value = true;
+			return currentUser.value;
 		}
 	}
 
@@ -64,6 +72,7 @@ export function useAuth() {
 	function setSession(user: AuthUser | null): void {
 		currentUser.value = user;
 		sessionChecked.value = true;
+		sessionError.value = false;
 		if (import.meta.client) {
 			localStorage.removeItem("auth_token");
 		}
@@ -72,6 +81,7 @@ export function useAuth() {
 	async function logout(): Promise<void> {
 		currentUser.value = null;
 		sessionChecked.value = true;
+		sessionError.value = false;
 		if (import.meta.client) {
 			localStorage.removeItem("auth_token");
 			try {
@@ -85,8 +95,10 @@ export function useAuth() {
 	return {
 		currentUser,
 		isAuthenticated,
-		/** True once the session lookup has finished, signed in or not. */
+		/** True once a session lookup has answered, signed in or not. */
 		sessionChecked: computed(() => sessionChecked.value),
+		/** True when the last session lookup failed without an answer (network, 5xx). */
+		sessionError: computed(() => sessionError.value),
 		syncFromStorage,
 		refreshUser,
 		setSession,

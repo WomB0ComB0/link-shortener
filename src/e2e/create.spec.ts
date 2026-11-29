@@ -300,3 +300,40 @@ test("listing a link on the public feed is opt-in and sent only when checked", a
 	// The form resets to private for the next link
 	await expect(optIn).not.toBeChecked();
 });
+
+test("a failed session lookup offers a retry instead of the sign-in prompt", async ({
+	page,
+}) => {
+	await stubRecentLinks(page);
+	let meStatus = 503;
+	await page.route("**/api/auth/me", async (route) => {
+		await route.fulfill(
+			meStatus === 200
+				? {
+						status: 200,
+						contentType: "application/json",
+						body: JSON.stringify({
+							id: "550e8400-e29b-41d4-a716-446655440000",
+							email: "user@example.com",
+						}),
+					}
+				: {
+						status: meStatus,
+						contentType: "application/json",
+						body: JSON.stringify({ message: "Service Unavailable" }),
+					},
+		);
+	});
+
+	await page.goto("/create");
+
+	await expect(page.getByText("Could not check your session").first()).toBeVisible();
+	await expect(page.getByText("Sign in required")).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Create Short Link" })).toBeDisabled();
+
+	meStatus = 200;
+	await page.getByRole("button", { name: "Retry" }).click();
+
+	await expect(page.getByText(SIGNED_IN_STATUS)).toBeVisible();
+	await expect(page.getByText("Could not check your session")).toHaveCount(0);
+});
