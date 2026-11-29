@@ -29,8 +29,9 @@
  * - Credential budgets: wrong API keys per client IP (`credential` policy) use a
  *   non-consuming pre-check plus a per-failure counter. `reserveLoginAttempt` (password
  *   logins) instead charges an attempt up front to its own per-IP bucket (`login`), so
- *   mistyped passwords never lock out API keys, also against a per-account bucket
- *   (`account` policy) when given an account key, and refunds it on success.
+ *   mistyped passwords never lock out API keys, and with an account key also to that
+ *   account's strict per-network bucket (`account`) and its higher overall ceiling
+ *   (`accountCeiling`), refunding all of them on success.
  *
  * Resilient failure handling:
  * - Raced against a strict 300ms time budget with a circuit breaker
@@ -108,14 +109,18 @@ export type GuardVerdict =
 /** Route-level policies returned by `classifyRequest`. */
 export type RouteLimiterKind = Exclude<
 	LimiterKind,
-	"slow" | "credential" | "login" | "account"
+	"slow" | "credential" | "login" | "account" | "accountCeiling"
 >;
 
 /**
  * Failed-credential budgets: wrong API keys per client IP (`credential`), wrong
- * passwords per client IP (`login`) and per account (`account`).
+ * passwords per client IP (`login`), per account and client network (`account`), and
+ * per account overall (`accountCeiling`).
  */
-type CredentialKind = Extract<LimiterKind, "credential" | "login" | "account">;
+type CredentialKind = Extract<
+	LimiterKind,
+	"credential" | "login" | "account" | "accountCeiling"
+>;
 
 /** Credential budgets keyed by the client IP alone. */
 type ClientCredentialKind = Extract<CredentialKind, "credential" | "login">;
@@ -162,8 +167,10 @@ export interface ApiGuardOptions {
 export interface CredentialAttemptOptions {
 	/**
 	 * Opaque per-account key (for example a hash of the normalized sign-in email).
-	 * The attempt is then also charged to that account's `account` bucket, so guesses
-	 * spread across many IPs are capped too. NEVER pass a raw email or credential.
+	 * The attempt is then also charged to the account's bucket for this client network
+	 * (`account`) and to its overall ceiling (`accountCeiling`), so guesses spread over
+	 * many IPs stay capped while one network cannot lock the account out for everyone.
+	 * NEVER pass a raw email or credential.
 	 */
 	readonly accountKey?: string;
 }
@@ -196,8 +203,8 @@ export interface ApiGuard {
 	/**
 	 * Charge one password login attempt for `clientIp` (and for `options.accountKey`,
 	 * if given) before verifying it, atomic on the shared store, so parallel attempts
-	 * can never exceed either budget. When either budget is spent nothing stays charged
-	 * and the verdict is `limit`. Release the reservation when the password is right.
+	 * can never exceed any budget. When any budget is spent nothing stays charged and
+	 * the verdict is `limit`. Release the reservation when the password is right.
 	 * Never throws.
 	 */
 	reserveLoginAttempt(
@@ -357,6 +364,15 @@ interface CredentialOutcome {
 /** Client-IP bucket key (IPv6 collapsed to its /64); charged on every guarded request. */
 function clientBucketKey(ip: string | null): string {
 	return ip ? rateLimitKey(ip) : UNKNOWN_CLIENT_KEY;
+}
+
+/** `clientBucketKey` of a raw client address; never throws. */
+function clientNetworkKey(clientIp: string): string {
+	try {
+		return clientBucketKey(normalizeIp(clientIp));
+	} catch {
+		return UNKNOWN_CLIENT_KEY;
+	}
 }
 
 /**
@@ -918,18 +934,23 @@ export function createApiGuard({
 		const charges: CredentialCharge[] = byIp.charge ? [byIp.charge] : [];
 
 		const accountKey = options.accountKey?.trim();
-		if (accountKey) {
-			const byAccount = await evaluateCredentialBucket(
-				"account",
-				accountKey,
-				"consume",
-			);
-			if (byAccount.verdict.kind === "limit") {
-				// Refused before anything is checked, so the IP attempt is given back
+		// Strictest first, one at a time: a guess the per-network budget refuses never
+		// reaches the shared ceiling, so only fresh networks can fill it
+		const accountBuckets: ReadonlyArray<readonly [CredentialKind, string]> =
+			accountKey
+				? [
+						["account", `${accountKey}:${clientNetworkKey(clientIp)}`],
+						["accountCeiling", accountKey],
+					]
+				: [];
+		for (const [kind, key] of accountBuckets) {
+			const outcome = await evaluateCredentialBucket(kind, key, "consume");
+			if (outcome.verdict.kind === "limit") {
+				// Refused before anything is checked, so earlier attempts are given back
 				await refundAll(charges);
-				return refused(byAccount.verdict);
+				return refused(outcome.verdict);
 			}
-			if (byAccount.charge) charges.push(byAccount.charge);
+			if (outcome.charge) charges.push(outcome.charge);
 		}
 
 		let pending: readonly CredentialCharge[] = charges;

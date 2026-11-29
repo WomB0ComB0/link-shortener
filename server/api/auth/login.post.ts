@@ -19,10 +19,12 @@
  * POST /api/auth/login
  * Type-safe with Effect Schema
  *
- * Every attempt is charged up front to the failed-login budget of the client IP
- * (`login`, separate from the API-key budget) and of the account (`account`, keyed by
- * a hash of the email), and given back only when the password is right. Once either
- * budget is spent the answer is `429` without checking the password.
+ * Every attempt is charged up front to the failed-login budgets of the client IP
+ * (`login`, separate from the API-key budget), of the account on this client network
+ * (`account`) and of the account overall (`accountCeiling`, a higher cap with a short
+ * window), and given back only when the password is right. Once any budget is spent
+ * the answer is `429` without checking the password. The account is keyed by a hash
+ * of the email, so guessing from one network never locks the owner out elsewhere.
  */
 
 import { createError, defineEventHandler, readBody } from "h3";
