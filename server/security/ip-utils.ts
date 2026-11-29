@@ -18,7 +18,7 @@
  * IP & Hostname SSRF Classification Utilities
  * Single source of truth for blocking private, loopback, link-local,
  * cloud metadata, CGNAT, multicast, reserved, and IPv6 forms that embed IPv4
- * (IPv4-mapped, IPv4-compatible, 6to4 and NAT64).
+ * (IPv4-mapped, IPv4-translated, IPv4-compatible, 6to4 and NAT64).
  */
 
 import { isIP } from "node:net";
@@ -234,6 +234,25 @@ function classifyIpv6(ip: string): { isRestricted: boolean; reason: string | nul
 			return {
 				isRestricted: true,
 				reason: `IPv4-mapped ${v4.reason}`,
+			};
+		}
+		return { isRestricted: false, reason: null };
+	}
+	// ::ffff:0:0:0/96 (IPv4-translated, SIIT, RFC 2765) -> validate embedded IPv4
+	if (
+		g0 === 0 &&
+		g1 === 0 &&
+		g2 === 0 &&
+		g3 === 0 &&
+		g4 === 0xffff &&
+		g5 === 0
+	) {
+		const translatedIpv4 = `${g6 >> 8}.${g6 & 0xff}.${g7 >> 8}.${g7 & 0xff}`;
+		const v4 = classifyIpv4(translatedIpv4);
+		if (v4.isRestricted) {
+			return {
+				isRestricted: true,
+				reason: `IPv4-translated ${v4.reason}`,
 			};
 		}
 		return { isRestricted: false, reason: null };
