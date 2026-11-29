@@ -282,6 +282,17 @@ describe("session revocation", () => {
 		executeMutation.mockResolvedValueOnce({ data: null, error: new Error("down") });
 		await expect(revokeUserSessions(userId, 3)).resolves.toBe(false);
 	});
+
+	it("reports nothing revoked when the token's version was already bumped", async () => {
+		executeMutation.mockResolvedValueOnce({
+			data: { update_users: { affected_rows: 0 } },
+			error: null,
+		});
+		await expect(revokeUserSessions(userId, 2)).resolves.toBe(false);
+
+		executeMutation.mockResolvedValueOnce({ data: {}, error: null });
+		await expect(revokeUserSessions(userId, 2)).resolves.toBe(false);
+	});
 });
 
 describe("session cookie", () => {

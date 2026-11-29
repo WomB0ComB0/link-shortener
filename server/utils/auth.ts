@@ -361,13 +361,17 @@ export async function resolveSessionUserId(event: any): Promise<string | null> {
 
 /**
  * Revoke every session of `userId` issued at `sessionVersion` by bumping the
- * user's `session_version`. Returns `false` when the update failed.
+ * user's `session_version`. Returns `true` only when a row was bumped: `false`
+ * when the update failed, or when the version had already moved on (the token was
+ * revoked before) or the user is gone.
  */
 export async function revokeUserSessions(
 	userId: string,
 	sessionVersion: number,
 ): Promise<boolean> {
-	const { error } = await executeMutation(REVOKE_USER_SESSIONS, {
+	const { data, error } = await executeMutation<{
+		update_users: { affected_rows: number } | null;
+	}>(REVOKE_USER_SESSIONS, {
 		userId,
 		version: sessionVersion,
 	});
@@ -375,7 +379,7 @@ export async function revokeUserSessions(
 		console.error("Session revocation failed:", error);
 		return false;
 	}
-	return true;
+	return (data?.update_users?.affected_rows ?? 0) > 0;
 }
 
 /**
