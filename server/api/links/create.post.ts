@@ -47,6 +47,7 @@ interface CreatedShortLinkRow {
 	readonly original_url: string;
 	readonly short_url: string;
 	readonly custom_alias: string | null;
+	readonly is_public: boolean;
 	readonly created_at: string;
 }
 
@@ -140,6 +141,8 @@ export default defineEventHandler(async (event) => {
 	const validatedBody = await validateAsync(CreateShortLinkRequest, rawBody);
 
 	const { customAlias, expiresAt } = validatedBody;
+	// Private unless the owner opts in to the public feed
+	const isPublic = validatedBody.isPublic === true;
 	const originalUrl = normalizeDestinationUrl(validatedBody.originalUrl);
 
 	// Prevent route shadowing with reserved application paths
@@ -242,6 +245,7 @@ export default defineEventHandler(async (event) => {
 			customAlias: customAlias || null,
 			userId,
 			expiresAt: expiresAt ? expiresAt.toISOString() : null,
+			isPublic,
 		});
 
 		if (!mutationError && result?.insert_short_links_one) {
@@ -300,6 +304,7 @@ export default defineEventHandler(async (event) => {
 		shortUrl: createdLink.short_url,
 		customAlias: createdLink.custom_alias || undefined,
 		createdAt: new Date(createdLink.created_at),
+		isPublic: createdLink.is_public === true,
 	});
 
 	const encodedResponse = encodeSync(CreateShortLinkResponse)(response);

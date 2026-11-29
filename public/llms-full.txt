@@ -46,10 +46,10 @@
 | `GET /{code}` | Public (`100 req/60s`) | Single-hop `302 Found` redirect (`404` missing, `410` disabled/expired, `503` outage) |
 | `GET /api/{code}` | Public (`100 req/60s`) | Backwards-compatible redirect alias |
 | `POST /api/links/create` | Session or `sk_` API key (`10 req/60s`) | Verify and create short link |
-| `PATCH /api/links/update` | Owner session/API key | Edit destination (re-verified), active flag, or expiry + invalidate cache |
+| `PATCH /api/links/update` | Owner session/API key | Edit destination (re-verified), active flag, expiry, or public listing + invalidate cache |
 | `DELETE /api/links/delete` | Owner session/API key | Delete link + invalidate cache |
 | `GET /api/links/me` | Session | List authenticated user's links |
-| `GET /api/links/public` | Public | List public showcase links |
+| `GET /api/links/public` | Public | List links their owners opted in to show publicly (destination without query or fragment) |
 | `GET /api/links/analytics?shortLinkId={uuid}` | Owner session/API key | Inspect link click analytics |
 | `GET /api/security/verify?url={url}` | Session or `sk_` API key | Run 9-stage URL security & OSINT verification |
 | `GET /api/health` | Public status (unthrottled); metrics need the operator token | Overall readiness (`healthy`/`degraded`); Hasura + Redis latency and redirect SLO/cache/analytics telemetry for the operator |

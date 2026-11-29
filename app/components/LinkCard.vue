@@ -114,6 +114,15 @@
 						<UIcon name="i-heroicons-tag" class="size-3 shrink-0" aria-hidden="true" />
 						<span>Custom</span>
 					</span>
+
+					<span
+						v-if="link.isPublic"
+						class="inline-flex items-center gap-1 rounded-md border border-hairline bg-surface-2 px-1.5 py-0.5 mono-token text-muted-foreground"
+						title="Listed on the public feed"
+					>
+						<UIcon name="i-heroicons-globe-alt" class="size-3 shrink-0" aria-hidden="true" />
+						<span>Public</span>
+					</span>
 				</div>
 			</div>
 		</div>
@@ -132,6 +141,8 @@ const props = defineProps<{
 		customAlias?: string | null;
 		createdAt: string | Date;
 		totalClicks?: number;
+		/** Set on the owner's own links; true when listed on the public feed. */
+		isPublic?: boolean;
 	};
 	showAnalytics?: boolean;
 }>();

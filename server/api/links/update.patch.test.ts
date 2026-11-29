@@ -76,6 +76,52 @@ describe("PATCH /api/links/update", () => {
 		expect(executeMutation).not.toHaveBeenCalled();
 	});
 
+	it("toggles public-feed visibility without re-verifying the destination", async () => {
+		readBody.mockResolvedValueOnce({ id: LINK_ID, isPublic: true });
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: {
+				update_short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com",
+					is_active: true,
+					is_public: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		const res = await updateHandler({
+			context: { user: { id: "owner-1" } },
+		} as never);
+
+		expect(verifyLink).not.toHaveBeenCalled();
+		expect(executeMutation).toHaveBeenCalledWith(expect.any(String), {
+			id: LINK_ID,
+			changes: { is_public: true },
+		});
+		expect(res.isPublic).toBe(true);
+	});
+
 	it("re-verifies edited destination URLs, updates DB first, and invalidates redirect cache", async () => {
 		readBody.mockResolvedValueOnce({
 			id: LINK_ID,

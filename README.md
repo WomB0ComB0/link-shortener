@@ -12,6 +12,7 @@ High-throughput, security-verified URL shortener and privacy-first click analyti
 - **9-stage synchronous URL security & OSINT pipeline** (inspired by `lissy93/web-check`): Runs on both link creation (`POST /api/links/create`) and edits (`PATCH /api/links/update`) covering syntax/SSRF, DNS private-IP & CNAME-cloaking guards, TLS/SSL certificates & cipher suites, multi-hop redirect chains, phishing/homograph heuristics, malware & Google Safe Browsing, zero-key threat-intel DNSBLs (**Cloudflare Security `1.1.1.2`**, **Quad9 `9.9.9.9`**, optional **Abuse.ch URLhaus**), **IANA RDAP** domain age/`serverHold` suspension + DNSSEC/CAA/SPF/DMARC, and **HTTP security headers (`A+`–`F`)**, drive-by executable `Content-Type`/`Content-Disposition` blocking, and bounded 16 KiB HTML `<meta http-equiv="refresh">` cloaking detection.
 - **Distributed API rate limiter**: Upstash Redis-backed per-route policies (**Token Bucket** for `redirect`/`api`, **Sliding Window** for `auth`/`create`/`verify`/`ai`/`slow`), every request charged to its trusted-proxy client-IP bucket plus an extra per-identity bucket (`user:<id>` or hashed `apikey:<sha256-16>`) where applicable (`auth`/`verify` are IP-only; the stricter bucket wins), failed credential attempts capped per client IP (`credential`: 5 per 15 min, shared by wrong `sk_` keys and wrong passwords) and failed logins capped per account (`account`: 10 per 15 min, keyed by a hash of the email); once a budget is spent, `429` without verifying, bans and limits enforced before auth middleware, bounded in-process weighted sliding-window fallback when Redis is degraded, standard **IETF `RateLimit-*` + `RateLimit-Policy`** + `Retry-After` headers, and dedicated limiter telemetry on `/api/health` (token-protected).
 - **Unbiased short codes & atomic writes**: Cryptographically unbiased 7-character Base62 rejection sampling (legacy 6-char codes supported), atomic `INSERT` collision retries, custom aliases with reserved-route protection, and owner-authorized edits/deletions with immediate L1 + Redis cache invalidation.
+- **Private by default**: Links stay off the public feed unless their owner opts in (`isPublic`), and the feed shows destinations without query strings, fragments or credentials.
 - **Privacy-first batched click analytics**: Non-blocking bounded in-memory buffer flushed in batches without storing raw IP addresses (`ip_address: null`), stripping referrer query strings and fragments.
 - **Authentication & scoped API keys**: Salted `scrypt` password hashing, signed HttpOnly session cookies that are revocable server-side (each token carries the user's `session_version`; logout bumps it, signing out every device; 3-day lifetime renewed while in use), and SHA-256 hashed `sk_` developer API keys.
 - **Live Console UI, Dynamic OG & PWA**: Nuxt UI v4 + Tailwind CSS v4, dynamic Satori + `@resvg/resvg-js` `1200x630` OpenGraph cards (`/api/og`, `/opengraph-image`, `/twitter-image`), installable PWA with Web Share Target, and SEO/AEO/GEO endpoints (`/llms.txt`, `/llms-full.txt`, Schema.org JSON-LD).
@@ -81,7 +82,7 @@ bun run dev
 
 The development server runs at <http://localhost:3000>.
 
-Apply the SQL migrations in `migrations/` in order (through `006_add_session_version.sql`) to PostgreSQL before using authenticated features, then reload the Hasura metadata so new columns are tracked. The app reads `users.session_version` on every signed-in request, so apply `006` before deploying code that needs it.
+Apply the SQL migrations in `migrations/` in order (through `007_add_short_link_visibility.sql`) to PostgreSQL before using authenticated features, then reload the Hasura metadata so new columns are tracked. The app reads `users.session_version` on every signed-in request and `short_links.is_public` on link reads and writes, so apply `006` and `007` before deploying code that needs them.
 
 | Table | Purpose |
 | --- | --- |
@@ -120,9 +121,10 @@ Client-IP rate limits, bans, and the credential cap read the client IP from the 
 | --- | --- | --- | --- |
 | `GET /{code}` | Public | `redirect` (100/60s token bucket) | Single-hop `302 Found` redirect (`404` missing, `410` disabled/expired) |
 | `POST /api/links/create` | Session / `sk_` key | `create` (10/60s sliding window) | Run 9-stage verification and create short link |
-| `PATCH /api/links/update` | Owner session / `sk_` key | `create` (10/60s sliding window) | Edit destination (re-verified), active flag, or expiry + invalidate cache |
+| `PATCH /api/links/update` | Owner session / `sk_` key | `create` (10/60s sliding window) | Edit destination (re-verified), active flag, expiry, or public-feed listing (`isPublic`) + invalidate cache |
 | `DELETE /api/links/delete` | Owner session / `sk_` key | `api` (30/60s token bucket) | Delete link + invalidate cache |
-| `GET /api/links/me`, `/api/links/public` | Session / `sk_` key / Public | `api` (30/60s token bucket) | List user or public links |
+| `GET /api/links/me`, `/api/links/public` | Session / `sk_` key / Public | `api` (30/60s token bucket) | List your own links / links their owners listed publicly (destination without query or fragment) |
+| `GET /api/links/health?scope=public\|all` | Public / Session | `api` (30/60s token bucket) | Cached destination health: the public feed, or (`scope=all`, signed in) only your own links |
 | `GET /api/links/analytics?shortLinkId={uuid}` | Owner session / `sk_` key | `ai` (20/24h sliding window) | Inspect batched click analytics |
 | `GET /api/security/verify?url={url}` | Session / `sk_` key | `verify` (15/60s sliding window) | Run 9-stage URL security & OSINT report |
 | `POST /api/auth/register`, `/login` | Public | `auth` (5/10s sliding window, per client IP); login failures also spend `credential` (per IP) and `account` (per email) | Register answers `202` with the same body whether or not the email is taken and never signs in; login sets the HttpOnly session cookie |
@@ -144,7 +146,8 @@ curl -X POST https://links.mikeodnis.dev/api/links/create \
   -d '{
     "originalUrl": "https://example.com/a-long-path",
     "customAlias": "example",
-    "expiresAt": "2027-01-01T00:00:00.000Z"
+    "expiresAt": "2027-01-01T00:00:00.000Z",
+    "isPublic": false
   }'
 ```
 

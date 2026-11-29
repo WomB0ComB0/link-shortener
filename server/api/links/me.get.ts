@@ -30,6 +30,7 @@ const GET_USER_LINKS_FLAT = `
       custom_alias
       created_at
       is_active
+      is_public
       expires_at
     }
   }
@@ -67,6 +68,7 @@ export default defineEventHandler(async (event) => {
 			custom_alias: string | null;
 			created_at: string;
 			is_active: boolean;
+			is_public: boolean;
 			expires_at: string | null;
 			clicks_aggregate: {
 				aggregate: {
@@ -84,6 +86,7 @@ export default defineEventHandler(async (event) => {
 			customAlias: link.custom_alias,
 			createdAt: link.created_at,
 			isActive: link.is_active,
+			isPublic: link.is_public === true,
 			expiresAt: link.expires_at,
 			totalClicks: link.clicks_aggregate.aggregate.count,
 		}));
@@ -105,6 +108,7 @@ export default defineEventHandler(async (event) => {
 			custom_alias: string | null;
 			created_at: string;
 			is_active: boolean;
+			is_public: boolean;
 			expires_at: string | null;
 		}>;
 	}>(GET_USER_LINKS_FLAT, { userId });
@@ -136,6 +140,7 @@ export default defineEventHandler(async (event) => {
 		customAlias: link.custom_alias,
 		createdAt: link.created_at,
 		isActive: link.is_active,
+		isPublic: link.is_public === true,
 		expiresAt: link.expires_at,
 		totalClicks: counts.get(link.id) ?? 0,
 	}));

@@ -38,3 +38,23 @@ export function normalizeLinkUrl(value: unknown): string | null {
 		return null;
 	}
 }
+
+/**
+ * Public form of a destination URL: scheme, host, port and path only. Query
+ * strings, fragments and URL credentials often carry share tokens or other
+ * secrets, so they never leave the server for links shown publicly.
+ */
+export function publicLinkUrl(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	try {
+		const url = new URL(value.trim());
+		if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+		url.username = "";
+		url.password = "";
+		url.search = "";
+		url.hash = "";
+		return url.href;
+	} catch {
+		return null;
+	}
+}

@@ -250,6 +250,8 @@ export class CreateShortLinkRequest extends S.Class<CreateShortLinkRequest>(
 	customAlias: S.optional(CustomAliasSchema),
 	userId: S.optional(UUIDSchema),
 	expiresAt: S.optional(S.DateFromString),
+	// Opt in to the public feed; links are private by default
+	isPublic: S.optional(S.Boolean),
 }) {}
 
 // Create Short Link Response
@@ -261,6 +263,7 @@ export class CreateShortLinkResponse extends S.Class<CreateShortLinkResponse>(
 	shortUrl: S.String,
 	customAlias: S.optional(S.String),
 	createdAt: S.DateFromString,
+	isPublic: S.optional(S.Boolean),
 }) {}
 
 // Update Short Link Request
@@ -271,6 +274,7 @@ export class UpdateShortLinkRequest extends S.Class<UpdateShortLinkRequest>(
 	originalUrl: S.optional(UrlSchema),
 	isActive: S.optional(S.Boolean),
 	expiresAt: S.optional(S.NullOr(S.DateFromString)),
+	isPublic: S.optional(S.Boolean),
 }) {}
 
 // Delete Short Link Request

@@ -104,7 +104,7 @@
 				</div>
 				<h3 class="tile-title-lg text-foreground">No public links yet</h3>
 				<p class="mx-auto mt-1.5 max-w-[42ch] text-body-sm text-muted-foreground">
-					Shorten a URL to publish your first verified redirect here.
+					Links appear here once their owners list them on the public feed.
 				</p>
 			</div>
 		</section>

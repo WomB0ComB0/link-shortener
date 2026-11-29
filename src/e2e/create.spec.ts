@@ -265,3 +265,38 @@ test("an expired session shows the sign-in prompt without marking pipeline check
 	).toBeVisible();
 	await expect(page.getByText("Blocked")).toHaveCount(0);
 });
+
+test("listing a link on the public feed is opt-in and sent only when checked", async ({
+	page,
+}) => {
+	await signIn(page);
+	await stubRecentLinks(page);
+	const bodies: unknown[] = [];
+	await page.route("**/api/links/create", async (route) => {
+		bodies.push(route.request().postDataJSON());
+		await route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				id: "550e8400-e29b-41d4-a716-446655440000",
+				shortUrl: "abc123",
+				originalUrl: "https://example.com/",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				isPublic: true,
+			}),
+		});
+	});
+
+	await page.goto("/create");
+	await expect(page.getByText(SIGNED_IN_STATUS)).toBeVisible();
+	const optIn = page.getByLabel("List on the public feed");
+	await expect(optIn).not.toBeChecked();
+	await optIn.check();
+	await page.locator("#originalUrl").fill("https://example.com/");
+	await page.getByRole("button", { name: "Create Short Link" }).click();
+
+	await expect(page.getByText("Link created successfully!")).toBeVisible();
+	expect(bodies).toEqual([{ originalUrl: "https://example.com/", isPublic: true }]);
+	// The form resets to private for the next link
+	await expect(optIn).not.toBeChecked();
+});

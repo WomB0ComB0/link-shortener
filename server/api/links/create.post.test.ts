@@ -218,15 +218,60 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 			error: null,
 		});
 
-		await createLinkHandler(makeEvent());
+		const created = await createLinkHandler(makeEvent());
 
 		expect(executeMutation).toHaveBeenCalledWith(
 			expect.any(String),
 			expect.objectContaining({
 				userId: "user-123",
 				originalUrl: "https://example.com/page",
+				// Private unless the owner opts in
+				isPublic: false,
 			}),
 		);
+		expect(created).toMatchObject({ isPublic: false });
+	});
+
+	it("lists a link on the public feed only when the owner opts in", async () => {
+		readBody.mockResolvedValueOnce({
+			originalUrl: "https://example.com/page",
+			customAlias: "showcase",
+			isPublic: true,
+		});
+		verifyLink.mockResolvedValueOnce(safeVerification());
+		executeMutation.mockResolvedValueOnce({
+			data: {
+				insert_short_links_one: {
+					id: "550e8400-e29b-41d4-a716-446655440002",
+					original_url: "https://example.com/page",
+					short_url: "showcase",
+					custom_alias: "showcase",
+					is_public: true,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		const created = await createLinkHandler(makeEvent());
+
+		expect(executeMutation).toHaveBeenCalledWith(
+			expect.any(String),
+			expect.objectContaining({ isPublic: true }),
+		);
+		expect(created).toMatchObject({ isPublic: true });
+	});
+
+	it("rejects a non-boolean isPublic", async () => {
+		readBody.mockResolvedValueOnce({
+			originalUrl: "https://example.com/page",
+			isPublic: "yes",
+		});
+
+		await expect(createLinkHandler(makeEvent())).rejects.toMatchObject({
+			statusCode: 400,
+		});
+		expect(executeMutation).not.toHaveBeenCalled();
 	});
 
 	it("retries atomically on random code UNIQUE collisions and returns 409 on custom alias conflicts", async () => {

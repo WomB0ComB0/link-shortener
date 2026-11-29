@@ -44,6 +44,7 @@ interface ShortLinkRow {
 	readonly original_url: string;
 	readonly custom_alias: string | null;
 	readonly is_active: boolean;
+	readonly is_public?: boolean;
 	readonly expires_at: string | null;
 	readonly created_at: string;
 }
@@ -116,11 +117,16 @@ export default defineEventHandler(async (event) => {
 		changes.expires_at = body.expiresAt ? body.expiresAt.toISOString() : null;
 	}
 
+	if (body.isPublic !== undefined) {
+		changes.is_public = body.isPublic;
+	}
+
 	if (Object.keys(changes).length === 0) {
 		throw createError({
 			statusCode: 400,
 			statusMessage: "Bad Request",
-			message: "Provide at least one field to update (originalUrl, isActive, expiresAt)",
+			message:
+				"Provide at least one field to update (originalUrl, isActive, expiresAt, isPublic)",
 		});
 	}
 
@@ -156,6 +162,7 @@ export default defineEventHandler(async (event) => {
 		originalUrl: updated.original_url,
 		customAlias: updated.custom_alias ?? undefined,
 		isActive: updated.is_active,
+		isPublic: updated.is_public === true,
 		expiresAt: updated.expires_at ?? undefined,
 		createdAt: updated.created_at,
 	};

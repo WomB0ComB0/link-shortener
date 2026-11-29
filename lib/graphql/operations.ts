@@ -93,6 +93,7 @@ export const GET_USER_LINKS = `
       custom_alias
       created_at
       is_active
+      is_public
       expires_at
       clicks_aggregate {
         aggregate {
@@ -133,7 +134,7 @@ export const GET_SHORT_LINK_BY_ALIAS = `
   }
 `;
 
-// Create a new short link
+// Create a new short link (private unless $isPublic is true)
 export const CREATE_SHORT_LINK = `
   mutation CreateShortLink(
     $originalUrl: String!
@@ -141,6 +142,7 @@ export const CREATE_SHORT_LINK = `
     $customAlias: String
     $userId: uuid
     $expiresAt: timestamptz
+    $isPublic: Boolean!
   ) {
     insert_short_links_one(object: {
       original_url: $originalUrl
@@ -149,12 +151,14 @@ export const CREATE_SHORT_LINK = `
       user_id: $userId
       expires_at: $expiresAt
       is_active: true
+      is_public: $isPublic
     }) {
       id
       short_url
       original_url
       custom_alias
       is_active
+      is_public
       expires_at
       created_at
     }
@@ -211,6 +215,7 @@ export const UPDATE_SHORT_LINK = `
       original_url
       custom_alias
       is_active
+      is_public
       expires_at
       created_at
     }

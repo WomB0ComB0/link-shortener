@@ -79,6 +79,7 @@ withDefaults(
 			customAlias?: string | null;
 			createdAt: string | Date;
 			totalClicks?: number;
+			isPublic?: boolean;
 		}>;
 		showAnalytics?: boolean;
 		loading?: boolean;

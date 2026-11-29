@@ -179,6 +179,27 @@
 						</div>
 					</div>
 
+					<!-- Public feed opt-in (links are private by default) -->
+					<label
+						for="isPublic"
+						class="flex cursor-pointer items-start gap-3 rounded-tile border border-hairline bg-surface-2 p-3.5"
+					>
+						<input
+							id="isPublic"
+							v-model="isPublic"
+							type="checkbox"
+							:disabled="loading"
+							class="mt-0.5 size-4 shrink-0 cursor-pointer"
+						/>
+						<span>
+							<span class="block tile-label text-foreground">List on the public feed</span>
+							<span class="mt-0.5 block tile-meta text-muted-foreground">
+								Off by default. Public links appear on the home page, with the
+								destination's query string and fragment removed.
+							</span>
+						</span>
+					</label>
+
 					<!-- Sign-in prompt (signed-out visitors) -->
 					<div
 						v-if="showSignInPrompt"
@@ -407,7 +428,7 @@
 					Recently Created Links
 				</h2>
 				<p class="tile-sub text-muted-foreground">
-					Latest shortened links across the console
+					Latest links their owners listed publicly
 				</p>
 			</div>
 
@@ -443,6 +464,7 @@ const { isAuthenticated, sessionChecked, syncFromStorage, refreshUser } =
 const originalUrl = ref("");
 const customAlias = ref("");
 const expiresAt = ref("");
+const isPublic = ref(false);
 const activePreset = ref<string | null>("none");
 
 interface VerificationSummaryView {
@@ -710,6 +732,8 @@ async function createLink() {
 				originalUrl: originalUrl.value,
 				customAlias: customAlias.value || undefined,
 				expiresAt: parsedExpiresAt,
+				// Sent only on opt-in; the server keeps links private otherwise
+				...(isPublic.value ? { isPublic: true } : {}),
 			},
 			{
 				retries: 2,
@@ -727,6 +751,7 @@ async function createLink() {
 		originalUrl.value = "";
 		customAlias.value = "";
 		expiresAt.value = "";
+		isPublic.value = false;
 		activePreset.value = "none";
 
 		await fetchRecentLinks();

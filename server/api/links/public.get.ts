@@ -14,13 +14,24 @@
  * limitations under the License.
  */
 
+/**
+ * Public link feed (`GET /api/links/public`), shown on the home and create pages.
+ *
+ * Lists only active links whose owners opted in (`is_public`), and shows their
+ * destinations without query string, fragment or credentials, which often carry
+ * share tokens.
+ */
+
 import { defineEventHandler, getQuery } from "h3";
+import { publicLinkUrl } from "../../../server/link-health/url";
 import { executeQuery } from "../../../server/utils/graphql";
+
+const PUBLIC_FEED_FILTER = "{is_active: {_eq: true}, is_public: {_eq: true}}";
 
 const GET_PUBLIC_LINKS = `
   query GetPublicLinks($limit: Int!) {
     short_links(
-      where: {is_active: {_eq: true}}
+      where: ${PUBLIC_FEED_FILTER}
       order_by: {created_at: desc}
       limit: $limit
     ) {
@@ -41,7 +52,7 @@ const GET_PUBLIC_LINKS = `
 const GET_PUBLIC_LINKS_FLAT = `
   query GetPublicLinksFlat($limit: Int!) {
     short_links(
-      where: {is_active: {_eq: true}}
+      where: ${PUBLIC_FEED_FILTER}
       order_by: {created_at: desc}
       limit: $limit
     ) {
@@ -65,6 +76,36 @@ const GET_CLICKS_FOR_LINKS = `
 const isMissingRelationshipError = (error: unknown): boolean =>
 	error instanceof Error && error.message.includes("clicks_aggregate");
 
+interface PublicLinkRow {
+	readonly id: string;
+	readonly short_url: string;
+	readonly original_url: string;
+	readonly custom_alias: string | null;
+	readonly created_at: string;
+}
+
+/** Public shape of a feed entry; links whose destination cannot be parsed are left out. */
+function toPublicLinks(
+	rows: readonly PublicLinkRow[],
+	clicksOf: (row: PublicLinkRow) => number,
+) {
+	return rows.flatMap((link) => {
+		const originalUrl = publicLinkUrl(link.original_url);
+		return originalUrl
+			? [
+					{
+						id: link.id,
+						shortUrl: link.short_url,
+						originalUrl,
+						customAlias: link.custom_alias,
+						createdAt: link.created_at,
+						totalClicks: clicksOf(link),
+					},
+				]
+			: [];
+	});
+}
+
 const MIN_PUBLIC_LIMIT = 1;
 const DEFAULT_PUBLIC_LIMIT = 12;
 const MAX_PUBLIC_LIMIT = 50;
@@ -78,29 +119,25 @@ export default defineEventHandler(async (event) => {
 			: DEFAULT_PUBLIC_LIMIT;
 
 	const { data, error } = await executeQuery<{
-		short_links: Array<{
-			id: string;
-			short_url: string;
-			original_url: string;
-			custom_alias: string | null;
-			created_at: string;
-			clicks_aggregate: {
-				aggregate: {
-					count: number;
+		short_links: Array<
+			PublicLinkRow & {
+				clicks_aggregate: {
+					aggregate: {
+						count: number;
+					};
 				};
-			};
-		}>;
+			}
+		>;
 	}>(GET_PUBLIC_LINKS, { limit });
 
 	if (!error && data) {
-		return data.short_links.map((link) => ({
-			id: link.id,
-			shortUrl: link.short_url,
-			originalUrl: link.original_url,
-			customAlias: link.custom_alias,
-			createdAt: link.created_at,
-			totalClicks: link.clicks_aggregate.aggregate.count,
-		}));
+		const clicks = new Map(
+			data.short_links.map((link) => [
+				link.id,
+				link.clicks_aggregate.aggregate.count,
+			]),
+		);
+		return toPublicLinks(data.short_links, (link) => clicks.get(link.id) ?? 0);
 	}
 
 	if (!isMissingRelationshipError(error)) {
@@ -108,13 +145,7 @@ export default defineEventHandler(async (event) => {
 	}
 
 	const { data: flatData, error: flatError } = await executeQuery<{
-		short_links: Array<{
-			id: string;
-			short_url: string;
-			original_url: string;
-			custom_alias: string | null;
-			created_at: string;
-		}>;
+		short_links: PublicLinkRow[];
 	}>(GET_PUBLIC_LINKS_FLAT, { limit });
 
 	if (flatError || !flatData) {
@@ -133,12 +164,5 @@ export default defineEventHandler(async (event) => {
 		}
 	}
 
-	return flatData.short_links.map((link) => ({
-		id: link.id,
-		shortUrl: link.short_url,
-		originalUrl: link.original_url,
-		customAlias: link.custom_alias,
-		createdAt: link.created_at,
-		totalClicks: counts.get(link.id) ?? 0,
-	}));
+	return toPublicLinks(flatData.short_links, (link) => counts.get(link.id) ?? 0);
 });
