@@ -33,6 +33,7 @@ vi.mock("../../../server/cache/redirect-cache", () => ({
 }));
 
 import { metrics } from "../../../server/observability/metrics";
+import { resetSchemaCompat } from "../../../server/utils/schema-compat";
 import createLinkHandler from "./create.post";
 
 /** A request the auth middleware accepted for `userId` (none when `null`). */
@@ -74,6 +75,7 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 		executeMutation.mockReset();
 		invalidateRedirectCache.mockClear();
 		metrics.reset();
+		resetSchemaCompat();
 		delete process.env.ADMIN_BYPASS_SECRET;
 
 		readBody.mockResolvedValue({
@@ -357,5 +359,47 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 			statusMessage: "Conflict",
 		});
 		expect(executeMutation).toHaveBeenCalledTimes(1);
+	});
+
+	it("creates the link as private before migration 007", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			readBody.mockResolvedValueOnce({
+				originalUrl: "https://example.com/page",
+				customAlias: "early",
+				isPublic: true,
+			});
+			verifyLink.mockResolvedValueOnce(safeVerification());
+			executeMutation
+				.mockResolvedValueOnce({
+					data: null,
+					error: new Error(
+						"[GraphQL] field 'is_public' not found in type: 'short_links_insert_input'",
+					),
+				})
+				.mockResolvedValueOnce({
+					data: {
+						insert_short_links_one: {
+							id: "550e8400-e29b-41d4-a716-446655440004",
+							original_url: "https://example.com/page",
+							short_url: "early",
+							custom_alias: "early",
+							created_at: "2026-01-01T00:00:00.000Z",
+						},
+					},
+					error: null,
+				});
+
+			const created = await createLinkHandler(makeEvent());
+
+			expect(created).toMatchObject({ shortUrl: "early", isPublic: false });
+			const [legacyMutation, legacyVariables] = executeMutation.mock
+				.calls[1] as [string, Record<string, unknown>];
+			expect(legacyMutation).not.toContain("is_public");
+			expect(legacyMutation).not.toContain("$isPublic");
+			expect(legacyVariables).not.toHaveProperty("isPublic");
+		} finally {
+			logged.mockRestore();
+		}
 	});
 });

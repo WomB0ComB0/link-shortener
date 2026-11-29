@@ -40,6 +40,10 @@ import {
 	normalizeDestinationUrl,
 } from "../../../server/utils/helpers";
 import { requireUserId } from "../../../server/utils/require-user";
+import {
+	withOptionalColumn,
+	withoutLines,
+} from "../../../server/utils/schema-compat";
 import { validateAsync } from "../../../server/utils/validation";
 
 interface CreatedShortLinkRow {
@@ -47,9 +51,16 @@ interface CreatedShortLinkRow {
 	readonly original_url: string;
 	readonly short_url: string;
 	readonly custom_alias: string | null;
-	readonly is_public: boolean;
+	readonly is_public?: boolean;
 	readonly created_at: string;
 }
+
+// Before migration 007 there is no is_public: links are then created private
+const CREATE_SHORT_LINK_LEGACY = withoutLines(CREATE_SHORT_LINK, [
+	"$isPublic: Boolean!",
+	"is_public: $isPublic",
+	"is_public",
+]);
 
 function isValidAdminBypass(event: Parameters<typeof getHeader>[0]): boolean {
 	const configuredSecret = process.env.ADMIN_BYPASS_SECRET?.trim();
@@ -242,16 +253,20 @@ export default defineEventHandler(async (event) => {
 
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 		const shortUrl = customAlias || generateShortCode();
-		const { data: result, error: mutationError } = await executeMutation<{
-			insert_short_links_one: CreatedShortLinkRow;
-		}>(CREATE_SHORT_LINK, {
+		const variables = {
 			originalUrl,
 			shortUrl,
 			customAlias: customAlias || null,
 			userId,
 			expiresAt: expiresAt ? expiresAt.toISOString() : null,
-			isPublic,
-		});
+		};
+		type Inserted = { insert_short_links_one: CreatedShortLinkRow };
+		const { data: result, error: mutationError } = await withOptionalColumn(
+			"short_links.is_public",
+			() =>
+				executeMutation<Inserted>(CREATE_SHORT_LINK, { ...variables, isPublic }),
+			() => executeMutation<Inserted>(CREATE_SHORT_LINK_LEGACY, variables),
+		);
 
 		if (!mutationError && result?.insert_short_links_one) {
 			createdLink = result.insert_short_links_one;

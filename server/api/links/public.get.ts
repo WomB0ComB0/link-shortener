@@ -19,12 +19,16 @@
  *
  * Lists only active links whose owners opted in (`is_public`), and shows their
  * destinations without query string, fragment or credentials, which often carry
- * share tokens.
+ * share tokens. Before migration 007 adds `is_public`, the feed is empty.
  */
 
 import { defineEventHandler, getQuery } from "h3";
 import { publicLinkUrl } from "../../../server/link-health/url";
 import { executeQuery } from "../../../server/utils/graphql";
+import {
+	isMissingColumnError,
+	reportMissingColumn,
+} from "../../../server/utils/schema-compat";
 
 const PUBLIC_FEED_FILTER = "{is_active: {_eq: true}, is_public: {_eq: true}}";
 
@@ -141,6 +145,9 @@ export default defineEventHandler(async (event) => {
 	}
 
 	if (!isMissingRelationshipError(error)) {
+		if (isMissingColumnError(error, "short_links.is_public")) {
+			reportMissingColumn("short_links.is_public");
+		}
 		return [];
 	}
 

@@ -11,6 +11,7 @@ vi.mock("h3", () => ({
 }));
 vi.mock("../../utils/graphql", () => ({ executeQuery }));
 
+import { resetSchemaCompat } from "../../utils/schema-compat";
 import myLinksHandler from "./me.get";
 
 const USER_EVENT = { context: { user: { id: "user-id" } } } as never;
@@ -18,6 +19,7 @@ const USER_EVENT = { context: { user: { id: "user-id" } } } as never;
 describe("user links endpoint", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		resetSchemaCompat();
 	});
 
 	it("requires a user verified by the auth middleware", async () => {
@@ -88,5 +90,37 @@ describe("user links endpoint", () => {
 		await expect(myLinksHandler(USER_EVENT)).rejects.toMatchObject({
 			statusCode: 500,
 		});
+	});
+
+	it("lists links as private before migration 007", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			executeQuery
+				.mockResolvedValueOnce({ data: null, error: new Error("[GraphQL] field 'is_public' not found in type: 'short_links'") })
+				.mockResolvedValueOnce({
+					data: {
+						short_links: [
+							{
+								id: "link-id",
+								short_url: "abc123",
+								original_url: "https://example.com",
+								custom_alias: null,
+								created_at: "2026-01-01T00:00:00.000Z",
+								is_active: true,
+								expires_at: null,
+								clicks_aggregate: { aggregate: { count: 2 } },
+							},
+						],
+					},
+					error: null,
+				});
+
+			await expect(myLinksHandler(USER_EVENT)).resolves.toEqual([
+				expect.objectContaining({ id: "link-id", isPublic: false, totalClicks: 2 }),
+			]);
+			expect(executeQuery.mock.calls[1]?.[0]).not.toContain("is_public");
+		} finally {
+			logged.mockRestore();
+		}
 	});
 });

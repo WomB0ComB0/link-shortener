@@ -29,6 +29,7 @@ vi.mock("../../../server/cache/redirect-cache", () => ({
 	invalidateRedirectCache,
 }));
 
+import { resetSchemaCompat } from "../../../server/utils/schema-compat";
 import updateHandler from "./update.patch";
 
 const LINK_ID = "550e8400-e29b-41d4-a716-446655440010";
@@ -40,6 +41,7 @@ describe("PATCH /api/links/update", () => {
 		executeMutation.mockReset();
 		verifyLink.mockReset();
 		invalidateRedirectCache.mockClear();
+		resetSchemaCompat();
 	});
 
 	it("rejects requests without an authenticated user before loading the link", async () => {
@@ -261,5 +263,58 @@ describe("PATCH /api/links/update", () => {
 			originalUrl: "https://example.org/next",
 			degradedChecks: ["safe-browsing"],
 		});
+	});
+
+	it("before migration 007, still updates other fields but refuses to list a link", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		const owned = {
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		};
+		try {
+			readBody.mockResolvedValueOnce({ id: LINK_ID, isPublic: true });
+			executeQuery.mockResolvedValueOnce(owned);
+			executeMutation.mockResolvedValueOnce({
+				data: null,
+				error: new Error(
+					"[GraphQL] field 'is_public' not found in type: 'short_links'",
+				),
+			});
+			await expect(
+				updateHandler({ context: { user: { id: "owner-1" } } } as never),
+			).rejects.toMatchObject({ statusCode: 503 });
+			expect(executeMutation).toHaveBeenCalledTimes(1);
+
+			readBody.mockResolvedValueOnce({ id: LINK_ID, isActive: false });
+			executeQuery.mockResolvedValueOnce(owned);
+			executeMutation.mockResolvedValueOnce({
+				data: {
+					update_short_links_by_pk: {
+						...owned.data.short_links_by_pk,
+						is_active: false,
+					},
+				},
+				error: null,
+			});
+			const res = await updateHandler({
+				context: { user: { id: "owner-1" } },
+			} as never);
+
+			expect(res).toMatchObject({ isActive: false, isPublic: false });
+			expect(executeMutation.mock.calls[1]?.[0]).not.toContain("is_public");
+		} finally {
+			logged.mockRestore();
+		}
 	});
 });

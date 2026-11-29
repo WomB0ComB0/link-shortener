@@ -106,6 +106,28 @@ describe("public links endpoint", () => {
 		await expect(publicLinksHandler({} as never)).resolves.toEqual([]);
 	});
 
+	it("shows an empty feed, never unfiltered links, before migration 007", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			getQuery.mockReturnValue({});
+			executeQuery.mockReset();
+			executeQuery.mockResolvedValueOnce({
+				data: null,
+				error: new Error(
+					"[GraphQL] field 'is_public' not found in type: 'short_links_bool_exp'",
+				),
+			});
+
+			await expect(publicLinksHandler({} as never)).resolves.toEqual([]);
+			expect(executeQuery).toHaveBeenCalledTimes(1);
+			expect(String(logged.mock.calls.at(-1)?.[0])).toContain(
+				"migrations/007_add_short_link_visibility.sql",
+			);
+		} finally {
+			logged.mockRestore();
+		}
+	});
+
 	it("falls back to flat link and click queries when clicks_aggregate is not tracked", async () => {
 		getQuery.mockReturnValue({ limit: "5" });
 		executeQuery

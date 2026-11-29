@@ -82,7 +82,7 @@ bun run dev
 
 The development server runs at <http://localhost:3000>.
 
-Apply the SQL migrations in `migrations/` in order (through `007_add_short_link_visibility.sql`) to PostgreSQL before using authenticated features, then reload the Hasura metadata so new columns are tracked. The app reads `users.session_version` on every signed-in request and `short_links.is_public` on link reads and writes, so apply `006` and `007` before deploying code that needs them. If the code lands first, sign-in keeps working with every session at version 0 (logout then cannot revoke other copies of a token), and the server logs `[schema] users.session_version does not exist: apply migrations/006_add_session_version.sql ...` once; it picks the column up within a minute of the migration and metadata reload, without a restart.
+Apply the SQL migrations in `migrations/` in order (through `007_add_short_link_visibility.sql`) to PostgreSQL before using authenticated features, then reload the Hasura metadata so new columns are tracked. The app reads `users.session_version` on every signed-in request and `short_links.is_public` on link reads and writes, so apply `006` and `007` before deploying code that needs them. If the code lands first, sign-in keeps working with every session at version 0 (logout then cannot revoke other copies of a token), and the server logs `[schema] users.session_version does not exist: apply migrations/006_add_session_version.sql ...` once; without `is_public`, links are created and listed as private, the public feed is empty, and listing a link answers `503`. Each column is picked up within a minute of its migration and metadata reload, without a restart.
 
 | Table | Purpose |
 | --- | --- |

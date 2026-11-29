@@ -35,7 +35,14 @@ import { verifyLink } from "../../../server/security/verification-pipeline";
 import { executeMutation, executeQuery } from "../../../server/utils/graphql";
 import { normalizeDestinationUrl } from "../../../server/utils/helpers";
 import { requireUserId } from "../../../server/utils/require-user";
+import {
+	withOptionalColumn,
+	withoutLines,
+} from "../../../server/utils/schema-compat";
 import { validateAsync } from "../../../server/utils/validation";
+
+// Before migration 007 there is no is_public: other fields can still be updated
+const UPDATE_SHORT_LINK_LEGACY = withoutLines(UPDATE_SHORT_LINK, ["is_public"]);
 
 interface ShortLinkRow {
 	readonly id: string;
@@ -134,12 +141,30 @@ export default defineEventHandler(async (event) => {
 	}
 
 	// Write DB first, then invalidate cache keys
-	const { data: updatedData, error: updateError } = await executeMutation<{
-		update_short_links_by_pk: ShortLinkRow | null;
-	}>(UPDATE_SHORT_LINK, {
-		id: body.id,
-		changes,
-	});
+	type Updated = { update_short_links_by_pk: ShortLinkRow | null };
+	const variables = { id: body.id, changes };
+	const listingRequested = "is_public" in changes;
+	const {
+		data: updatedData,
+		error: updateError,
+		legacyUsed,
+	} = await withOptionalColumn(
+		"short_links.is_public",
+		() => executeMutation<Updated>(UPDATE_SHORT_LINK, variables),
+		async () =>
+			listingRequested
+				? { data: null, error: null }
+				: executeMutation<Updated>(UPDATE_SHORT_LINK_LEGACY, variables),
+	);
+
+	if (legacyUsed && listingRequested) {
+		throw createError({
+			statusCode: 503,
+			statusMessage: "Service Unavailable",
+			message:
+				"Listing links publicly is not available yet: the database needs an update",
+		});
+	}
 
 	if (updateError || !updatedData?.update_short_links_by_pk) {
 		throw createError({
