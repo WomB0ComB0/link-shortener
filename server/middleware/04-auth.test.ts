@@ -128,6 +128,19 @@ describe("authentication middleware", () => {
 		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
 	});
 
+	it("requires authentication for URL verification", async () => {
+		await expect(
+			authMiddleware(
+				protectedEvent({}, "/api/security/verify?url=https://example.com") as never,
+			),
+		).rejects.toMatchObject({ statusCode: 401 });
+
+		resolveSessionUserId.mockResolvedValueOnce("user-id");
+		const event = protectedEvent({}, "/api/security/verify");
+		await expect(authMiddleware(event as never)).resolves.toBeUndefined();
+		expect(event.context?.user).toEqual({ id: "user-id" });
+	});
+
 	it("protects trailing-slash spellings of protected routes", async () => {
 		for (const path of [
 			"/api/links/create/",

@@ -103,7 +103,7 @@ The complete template is in [`.env.example`](./.env.example). Key variables:
 | `JWT_SECRET` | Secret used to sign and verify session tokens |
 | `GOOGLE_SAFE_BROWSING_API_KEY` | Optional Google Safe Browsing v4 malware/phishing scanning |
 | `URLHAUS_AUTH_KEY` | Optional Abuse.ch URLhaus Auth-Key (complements zero-key Cloudflare/Quad9 DNSBLs) |
-| `SECURITY_REQUIRE_SAFE_BROWSING` | Optional (`true`) to fail closed when Safe Browsing is unreachable |
+| `SECURITY_REQUIRE_SAFE_BROWSING` | Safe Browsing lookup failures (quota, timeout, outage) block the link by default; set `false` to treat them as warnings. Quota exhaustion is logged as `[security] Safe Browsing quota exceeded (HTTP 429)` |
 | `ADMIN_BYPASS_SECRET` | Optional server-side verification bypass secret (`>= 16` chars, constant-time verified) |
 | `TRUSTED_PROXY` | Proxy whose client-IP header is trusted: `vercel`, `cloudflare`, `traefik` or `none` (see below) |
 | `HEALTH_METRICS_TOKEN` | Optional bearer token (`>= 32` chars) that unlocks dependency and rate-limiter metrics on `/api/health`; without it the endpoint returns only the overall status |
@@ -124,7 +124,7 @@ Client-IP rate limits, bans, and the credential cap read the client IP from the 
 | `DELETE /api/links/delete` | Owner session / `sk_` key | `api` (30/60s token bucket) | Delete link + invalidate cache |
 | `GET /api/links/me`, `/api/links/public` | Session / `sk_` key / Public | `api` (30/60s token bucket) | List user or public links |
 | `GET /api/links/analytics?shortLinkId={uuid}` | Owner session / `sk_` key | `ai` (20/24h sliding window) | Inspect batched click analytics |
-| `GET /api/security/verify?url={url}` | Public | `verify` (15/60s sliding window) | Run 9-stage URL security & OSINT report |
+| `GET /api/security/verify?url={url}` | Session / `sk_` key | `verify` (15/60s sliding window) | Run 9-stage URL security & OSINT report |
 | `POST /api/auth/register`, `/login` | Public | `auth` (5/10s sliding window, per client IP); login failures also spend `credential` (per IP) and `account` (per email) | Register answers `202` with the same body whether or not the email is taken and never signs in; login sets the HttpOnly session cookie |
 | `POST /api/auth/logout`, `GET /api/auth/me` | Session | `api` (30/60s token bucket) | Logout revokes all of the user's sessions; `me` reads the session and renews an aging cookie |
 | `POST /api/keys/create`, `GET /list`, `POST /revoke` | Interactive session only | `api` (30/60s token bucket) | Manage SHA-256 hashed `sk_` API keys |

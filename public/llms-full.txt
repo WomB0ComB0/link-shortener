@@ -51,7 +51,7 @@
 | `GET /api/links/me` | Session | List authenticated user's links |
 | `GET /api/links/public` | Public | List public showcase links |
 | `GET /api/links/analytics?shortLinkId={uuid}` | Owner session/API key | Inspect link click analytics |
-| `GET /api/security/verify?url={url}` | Public | Run 9-stage URL security & OSINT verification |
+| `GET /api/security/verify?url={url}` | Session or `sk_` API key | Run 9-stage URL security & OSINT verification |
 | `GET /api/health` | Public status (unthrottled); metrics need the operator token | Overall readiness (`healthy`/`degraded`); Hasura + Redis latency and redirect SLO/cache/analytics telemetry for the operator |
 | `GET /api/og?title=…` | Public (unthrottled) | `1200x630` Live Console OpenGraph PNG for a registered page title (site card otherwise) |
 | `POST /api/keys/create`, `GET /api/keys/list`, `POST /api/keys/revoke` | Interactive session only | Manage SHA-256 hashed `sk_` API keys |

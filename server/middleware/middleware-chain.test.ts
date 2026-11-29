@@ -304,6 +304,10 @@ describe("rate-limit + auth middleware chain", () => {
 			["POST", "/api/auth/login", "auth"],
 			["GET", "/api/security/verify?url=https://example.com", "verify"],
 		] as const) {
+			// Verification needs a signed-in caller; the random key rides along unused
+			harness.resolveSessionUserId.mockResolvedValue(
+				policy === "verify" ? "session-user" : null,
+			);
 			const budget = RATE_LIMITS[policy].tokens;
 			const statuses = [];
 			for (let i = 0; i <= budget; i++) {
@@ -318,6 +322,27 @@ describe("rate-limit + auth middleware chain", () => {
 			expect(statuses).toEqual([...Array(budget).fill(200), 429]);
 			expect(new Set(memory.charged[policy])).toEqual(new Set([ip]));
 		}
+	});
+
+	it("requires a session or a valid sk_ key for URL verification", async () => {
+		const ip = "203.0.113.32";
+		const path = "/api/security/verify?url=https://example.com";
+
+		await expect(statusOf(apiRequest("GET", path, ip))).resolves.toBe(401);
+		await expect(
+			statusOf(
+				apiRequest("GET", path, ip, {
+					authorization: "Bearer sk_random_verify_guess_0123456789",
+				}),
+			),
+		).resolves.toBe(401);
+		expect(memory.charged.credential).toEqual([ip]);
+
+		const keyed = apiRequest("GET", path, ip, {
+			authorization: `Bearer ${VALID_KEY}`,
+		});
+		await expect(runChain(keyed)).resolves.toBeUndefined();
+		expect(keyed.context.user).toEqual({ id: "key-owner" });
 	});
 
 	it("keeps legitimate verified-key traffic working without spending the failure budget", async () => {

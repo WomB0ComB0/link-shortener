@@ -23,6 +23,7 @@ vi.mock("h3", () => ({
 }));
 vi.mock("../../../server/security/verification-pipeline", () => ({
 	verifyLink,
+	isSafeBrowsingRequired: () => true,
 }));
 vi.mock("../../../server/utils/graphql", () => ({
 	executeMutation,

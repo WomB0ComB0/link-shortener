@@ -32,12 +32,14 @@ const SESSION_ONLY_ROUTES = [
 	"/api/keys/revoke",
 ] as const;
 
-// Protected link routes (session or API key)
+// Protected link routes (session or API key). URL verification is included because
+// every call spends outbound probes and the Safe Browsing lookup quota.
 const PROTECTED_LINK_ROUTES = [
 	"/api/links/create",
 	"/api/links/update",
 	"/api/links/delete",
 	"/api/links/analytics",
+	"/api/security/verify",
 ] as const;
 
 // Routes whose handlers accept a session or an `sk_` key and answer anonymous callers

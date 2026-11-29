@@ -33,6 +33,7 @@ declare global {
 			SECURITY_VERIFICATION_ENABLED: string;
 			SECURITY_CACHE_TTL: string;
 			SECURITY_CHECK_TIMEOUT: string;
+			SECURITY_REQUIRE_SAFE_BROWSING?: string;
 		}
 	}
 }

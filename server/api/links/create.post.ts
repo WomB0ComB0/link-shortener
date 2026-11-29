@@ -29,6 +29,7 @@ import {
 	encodeSync,
 } from "../../../server/schemas/index";
 import {
+	isSafeBrowsingRequired,
 	type LinkVerificationResult,
 	verifyLink,
 } from "../../../server/security/verification-pipeline";
@@ -106,7 +107,7 @@ function summarizeVerification(verification: LinkVerificationResult) {
 			malware: {
 				passed:
 					(verification.checks.malwareCheck?.threats?.length ?? 0) === 0 &&
-					(process.env.SECURITY_REQUIRE_SAFE_BROWSING !== "true" ||
+					(!isSafeBrowsingRequired() ||
 						(verification.checks.malwareCheck?.errors?.length ?? 0) === 0),
 				warnings:
 					(verification.checks.malwareCheck?.warnings?.length ?? 0) +

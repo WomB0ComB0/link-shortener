@@ -145,6 +145,29 @@ export class LinkVerificationResult extends S.Class<LinkVerificationResult>(
 	}),
 }) {}
 
+/**
+ * Whether a failed Safe Browsing lookup (quota exhausted, timeout, outage) blocks
+ * the link. On by default, so burning the lookup quota cannot wave URLs through;
+ * set `SECURITY_REQUIRE_SAFE_BROWSING=false` to treat lookup errors as warnings.
+ * Without an API key there is no lookup and so no error.
+ */
+export function isSafeBrowsingRequired(
+	env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+	return env.SECURITY_REQUIRE_SAFE_BROWSING?.trim().toLowerCase() !== "false";
+}
+
+/** Cache identity of a URL: parsed and without its fragment, which no check sees. */
+function cacheUrlKey(url: string): string {
+	try {
+		const parsed = new URL(url);
+		parsed.hash = "";
+		return parsed.href;
+	} catch {
+		return url;
+	}
+}
+
 function buildCacheKey(
 	url: string,
 	options: Partial<VerificationOptions>,
@@ -160,7 +183,7 @@ function buildCacheKey(
 		options.skipDomainIntel ? "noDom" : "dom",
 		options.skipHttpSecurity ? "noHttp" : "http",
 	].join("|");
-	return `${flags}::${url}`;
+	return `${flags}::${cacheUrlKey(url)}`;
 }
 
 /**
@@ -408,8 +431,7 @@ export async function verifyLink(
 		new Set([...patternCheckInitial.patterns, ...downstreamPatternHits]),
 	);
 
-	const requireSafeBrowsing =
-		process.env.SECURITY_REQUIRE_SAFE_BROWSING === "true";
+	const requireSafeBrowsing = isSafeBrowsingRequired();
 	const hasConfirmedMalwareThreat = malwareCheck.threats.length > 0;
 	const hasExternalMalwareFeedError =
 		!hasConfirmedMalwareThreat && malwareCheck.errors.length > 0;
