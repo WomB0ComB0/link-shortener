@@ -145,7 +145,11 @@ describe("authentication middleware", () => {
 	it.each(["/api/keys/list", "/api/keys/create", "/api/keys/revoke"])(
 		"rejects %s without a session, even with an x-master-password header",
 		async (path) => {
-			for (const headers of [{}, { "x-master-password": "anything" }]) {
+			const attempts: Record<string, string>[] = [
+				{},
+				{ "x-master-password": "anything" },
+			];
+			for (const headers of attempts) {
 				const event = protectedEvent(headers, path);
 				await expect(authMiddleware(event as never)).rejects.toMatchObject({
 					statusCode: 401,
