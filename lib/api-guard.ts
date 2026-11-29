@@ -26,9 +26,9 @@
  *   `auth`, `verify`, and slow mode are keyed by client IP only. On Redis every bucket
  *   is charged in the same round trip, so a request one bucket denies still spends the
  *   others; the local fallback checks the IP bucket first.
- * - Credential budget (`credential` policy), keyed by client IP: master-password
- *   attempts reserve a token before verification (refunded on success), and API-key
- *   failures use a non-consuming pre-check plus a per-failure counter.
+ * - Credential budget (`credential` policy), keyed by client IP: API-key failures use a
+ *   non-consuming pre-check plus a per-failure counter. `reserveCredentialAttempt`
+ *   instead charges an attempt up front (refunded on success).
  *
  * Resilient failure handling:
  * - Raced against a strict 300ms time budget with a circuit breaker

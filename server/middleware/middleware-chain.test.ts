@@ -12,7 +12,6 @@ const harness = vi.hoisted(() => ({
 	memory: null as { backend: unknown } | null,
 	getUserIdFromHeaders: vi.fn(),
 	verifyApiKeyFromHeaders: vi.fn(),
-	verifyMasterPassword: vi.fn(),
 }));
 
 // Real guard logic, backed by an in-memory store instead of Redis
@@ -31,9 +30,6 @@ vi.mock("../../lib/api-guard", async (importOriginal) => {
 vi.mock("../utils/auth", () => ({
 	getUserIdFromHeaders: harness.getUserIdFromHeaders,
 	verifyApiKeyFromHeaders: harness.verifyApiKeyFromHeaders,
-}));
-vi.mock("../utils/helpers.js", () => ({
-	verifyMasterPassword: harness.verifyMasterPassword,
 }));
 vi.mock("h3", () => ({
 	defineEventHandler: (handler: unknown) => handler,
@@ -56,7 +52,6 @@ const CHAIN_MODULES: Record<string, () => Promise<{ default: Middleware }>> = {
 };
 
 const VALID_KEY = "sk_test_valid_key_0123456789";
-const CORRECT_PASSWORD = "correct-test-password";
 
 /** File names in the order Nitro registers them, using nitropack's own scanner. */
 async function nitroMiddlewareOrder(): Promise<string[]> {
@@ -122,9 +117,6 @@ describe("rate-limit + auth middleware chain", () => {
 					? "key-owner"
 					: null,
 		);
-		harness.verifyMasterPassword.mockImplementation(
-			(password: string) => password === CORRECT_PASSWORD,
-		);
 	});
 
 	it("registers rate limiting before auth in Nitro's middleware order", async () => {
@@ -138,90 +130,49 @@ describe("rate-limit + auth middleware chain", () => {
 		expect(chain).toHaveLength(2);
 	});
 
-	it("answers repeated wrong admin credentials from one IP with 429, then stops verifying", async () => {
+	it("ignores x-master-password on link routes without spending the credential budget", async () => {
 		const ip = "203.0.113.21";
 		const budget = RATE_LIMITS.credential.tokens;
 		const statuses = [];
 		for (let i = 0; i <= budget; i++) {
-			statuses.push(
-				await statusOf(
-					apiRequest("DELETE", "/api/links/delete", ip, {
-						"x-master-password": `wrong-${i}`,
-					}),
-				),
-			);
+			const event = apiRequest("DELETE", "/api/links/delete", ip, {
+				"x-master-password": `guess-${i}`,
+			});
+			statuses.push(await statusOf(event));
+			expect(event.context.user).toBeUndefined();
 		}
 
-		expect(statuses).toEqual([...Array(budget).fill(403), 429]);
-		// Locked out: even the right password is refused without being checked
-		await expect(
-			statusOf(
-				apiRequest("DELETE", "/api/links/delete", ip, {
-					"x-master-password": CORRECT_PASSWORD,
-				}),
-			),
-		).resolves.toBe(429);
-		expect(harness.verifyMasterPassword).toHaveBeenCalledTimes(budget);
-		// Another client IP is unaffected
-		await expect(
-			statusOf(
-				apiRequest("DELETE", "/api/links/delete", "203.0.113.22", {
-					"x-master-password": CORRECT_PASSWORD,
-				}),
-			),
-		).resolves.toBe(200);
+		expect(statuses).toEqual(Array(budget + 1).fill(401));
+		expect(memory.charged.credential).toHaveLength(0);
+		// The same client can still authenticate with a real key
+		const keyed = apiRequest("DELETE", "/api/links/delete", ip, {
+			authorization: `Bearer ${VALID_KEY}`,
+			"x-master-password": "guess",
+		});
+		await expect(runChain(keyed)).resolves.toBeUndefined();
+		expect(keyed.context.user).toEqual({ id: "key-owner" });
 	});
 
-	it("verifies no more master passwords than the budget when guesses arrive in parallel", async () => {
+	it("rejects /api/keys/* without a session, whatever credential headers come with it", async () => {
 		const ip = "203.0.113.27";
-		const budget = RATE_LIMITS.credential.tokens;
-		// The whole burst fits the route's own IP limit, so only the credential budget applies
-		const burst = RATE_LIMITS.api.tokens;
-
-		const statuses = await Promise.all(
-			Array.from({ length: burst }, (_, i) =>
-				statusOf(
-					apiRequest("DELETE", "/api/links/delete", ip, {
-						"x-master-password": `wrong-${i}`,
-					}),
-				),
-			),
-		);
-
-		expect(harness.verifyMasterPassword).toHaveBeenCalledTimes(budget);
-		expect(statuses.filter((status) => status === 403)).toHaveLength(budget);
-		expect(statuses.filter((status) => status === 429)).toHaveLength(
-			burst - budget,
-		);
-	});
-
-	it("gives the attempt back when the master password is right", async () => {
-		const ip = "203.0.113.28";
-		const budget = RATE_LIMITS.credential.tokens;
-
-		for (let i = 0; i < budget + 2; i++) {
-			await expect(
-				statusOf(
-					apiRequest("DELETE", "/api/links/delete", ip, {
-						"x-master-password": CORRECT_PASSWORD,
-					}),
-				),
-			).resolves.toBe(200);
+		const attempts: Record<string, string>[] = [
+			{},
+			{ "x-master-password": "guess" },
+			{ authorization: `Bearer ${VALID_KEY}` },
+		];
+		for (const [method, path] of [
+			["GET", "/api/keys/list"],
+			["POST", "/api/keys/create"],
+			["POST", "/api/keys/revoke"],
+		] as const) {
+			for (const headers of attempts) {
+				const event = apiRequest(method, path, ip, headers);
+				await expect(statusOf(event)).resolves.toBe(401);
+				expect(event.context.user).toBeUndefined();
+			}
 		}
-		expect(memory.refunded.credential).toHaveLength(budget + 2);
-
-		// Successful logins left the whole failure budget in place
-		const statuses = [];
-		for (let i = 0; i <= budget; i++) {
-			statuses.push(
-				await statusOf(
-					apiRequest("DELETE", "/api/links/delete", ip, {
-						"x-master-password": `wrong-${i}`,
-					}),
-				),
-			);
-		}
-		expect(statuses).toEqual([...Array(budget).fill(403), 429]);
+		expect(harness.verifyApiKeyFromHeaders).not.toHaveBeenCalled();
+		expect(memory.charged.credential).toHaveLength(0);
 	});
 
 	it("answers repeated wrong sk_ keys from one IP with 429 and stops looking them up", async () => {
@@ -258,14 +209,15 @@ describe("rate-limit + auth middleware chain", () => {
 
 		expect(statuses).toEqual([...Array(budget).fill(401), 429]);
 		expect(harness.verifyApiKeyFromHeaders).toHaveBeenCalledTimes(budget);
-		// The budget is per client IP across routes, not per route
+		// The budget is per client IP across routes: even a valid key is refused unchecked
 		await expect(
 			statusOf(
 				apiRequest("DELETE", "/api/links/delete", ip, {
-					"x-master-password": CORRECT_PASSWORD,
+					authorization: `Bearer ${VALID_KEY}`,
 				}),
 			),
 		).resolves.toBe(429);
+		expect(harness.verifyApiKeyFromHeaders).toHaveBeenCalledTimes(budget);
 
 		const keyed = apiRequest("GET", "/api/links/me", "203.0.113.30", {
 			authorization: `Bearer ${VALID_KEY}`,
@@ -280,7 +232,6 @@ describe("rate-limit + auth middleware chain", () => {
 
 		const attempts: Record<string, string>[] = [
 			{},
-			{ "x-master-password": "guess" },
 			{ authorization: "Bearer sk_random_guess_0123456789" },
 		];
 		for (const headers of attempts) {
@@ -288,7 +239,6 @@ describe("rate-limit + auth middleware chain", () => {
 				runChain(apiRequest("POST", "/api/links/create", ip, headers)),
 			).rejects.toMatchObject({ statusCode: 403, message: "Access denied" });
 		}
-		expect(harness.verifyMasterPassword).not.toHaveBeenCalled();
 		expect(harness.verifyApiKeyFromHeaders).not.toHaveBeenCalled();
 		expect(memory.charged.credential).toHaveLength(0);
 	});
