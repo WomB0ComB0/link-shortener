@@ -6,6 +6,7 @@ import {
 	hashPassword,
 	isValidEmail,
 	isValidPassword,
+	loginAccountKey,
 	SESSION_COOKIE_NAME,
 	verifyPassword,
 	verifySessionToken,
@@ -128,7 +129,22 @@ describe("authentication utilities", () => {
 	it("validates email and password strength", () => {
 		expect(isValidEmail("user@example.com")).toBe(true);
 		expect(isValidEmail("invalid")).toBe(false);
-		expect(isValidPassword("StrongPass1").valid).toBe(true);
+		expect(isValidPassword("StrongPassword1").valid).toBe(true);
 		expect(isValidPassword("weak").valid).toBe(false);
+		// 12 characters minimum
+		expect(isValidPassword("StrongPass1").valid).toBe(false);
+	});
+
+	it("derives a stable, non-reversible account key from the normalized email", () => {
+		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
+
+		const key = loginAccountKey("User@Example.com");
+		expect(key).toMatch(/^[a-f0-9]{32}$/);
+		expect(key).toBe(loginAccountKey("user@example.com"));
+		expect(key).not.toBe(loginAccountKey("other@example.com"));
+		expect(key).not.toContain("example");
+
+		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: `${secret}-rotated` }));
+		expect(loginAccountKey("user@example.com")).not.toBe(key);
 	});
 });

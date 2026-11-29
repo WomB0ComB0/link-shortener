@@ -20,7 +20,8 @@
  * Algorithm selection per route class:
  * - Token Bucket (`Ratelimit.tokenBucket`) for burst-tolerant reads (`redirect`, `api`)
  * - Sliding Window (`Ratelimit.slidingWindow`) for strict / expensive / auth routes
- *   (`auth`, `create`, `verify`, `ai`, `slow`) and failed credential attempts (`credential`)
+ *   (`auth`, `create`, `verify`, `ai`, `slow`) and failed credential attempts
+ *   (`credential` per client IP, `account` per sign-in email)
  *
  * Keying: every policy charges the client-IP bucket. Policies with `identityBucket`
  * additionally charge a per-identity bucket (`user:<id>` / `apikey:<hash>`), so a
@@ -43,7 +44,8 @@ export type LimiterKind =
 	| "redirect"
 	| "ai"
 	| "slow"
-	| "credential";
+	| "credential"
+	| "account";
 
 export type LimiterAlgorithm = "sliding-window" | "token-bucket";
 export type LimiterFailureMode = "local-fallback" | "local-strict";
@@ -172,10 +174,11 @@ export const RATE_LIMITS = {
 		localFallbackLimit: 1,
 		identityBucket: false,
 	},
-	// Failed API-key attempts per client IP: a wrong key is recorded after its lookup
-	// (an attempt reserved up front with `reserveCredentialAttempt` is refunded on
-	// success instead). A 429's reset (end of the current fixed window) is
-	// when the next attempt is accepted at the latest, not when the full budget returns.
+	// Failed credential attempts per client IP, shared by API keys and password logins:
+	// a wrong key is recorded after its lookup, and a login attempt is reserved up front
+	// with `reserveCredentialAttempt` and refunded on success. A 429's reset (end of the
+	// current fixed window) is when the next attempt is accepted at the latest, not when
+	// the full budget returns.
 	credential: {
 		tokens: 5,
 		window: "900 s",
@@ -184,6 +187,19 @@ export const RATE_LIMITS = {
 		algorithm: "sliding-window",
 		failureMode: "local-strict",
 		localFallbackLimit: 3,
+		identityBucket: false,
+	},
+	// Failed password logins per account (keyed by a hash of the normalized email), so
+	// guesses spread across many IPs are still capped. Larger than the per-IP budget so
+	// one IP cannot lock an account out on its own.
+	account: {
+		tokens: 10,
+		window: "900 s",
+		windowSeconds: 900,
+		prefix: "ratelimit:account",
+		algorithm: "sliding-window",
+		failureMode: "local-strict",
+		localFallbackLimit: 5,
 		identityBucket: false,
 	},
 } as const satisfies Record<LimiterKind, RateLimitPolicyConfig>;
@@ -222,6 +238,7 @@ export function getLimiters(redis: Redis): Limiters {
 		ai: createLimiter(redis, "ai"),
 		slow: createLimiter(redis, "slow"),
 		credential: createLimiter(redis, "credential"),
+		account: createLimiter(redis, "account"),
 	};
 	cache.set(redis, limiters);
 	return limiters;

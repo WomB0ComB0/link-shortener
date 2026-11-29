@@ -47,7 +47,7 @@ describe("register endpoint", () => {
 	it("rejects duplicate email addresses", async () => {
 		readBody.mockResolvedValueOnce({
 			email: "USER@example.com",
-			password: "StrongPass1",
+			password: "StrongPassword1",
 			displayName: "User",
 		});
 		executeQuery.mockResolvedValueOnce({
@@ -63,7 +63,7 @@ describe("register endpoint", () => {
 	it("creates a user and returns a session response", async () => {
 		readBody.mockResolvedValueOnce({
 			email: "USER@example.com",
-			password: "StrongPass1",
+			password: "StrongPassword1",
 			displayName: "User",
 		});
 		executeQuery.mockResolvedValueOnce({ data: { users: [] }, error: null });

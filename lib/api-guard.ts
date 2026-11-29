@@ -28,7 +28,8 @@
  *   others; the local fallback checks the IP bucket first.
  * - Credential budget (`credential` policy), keyed by client IP: API-key failures use a
  *   non-consuming pre-check plus a per-failure counter. `reserveCredentialAttempt`
- *   instead charges an attempt up front (refunded on success).
+ *   (password logins) instead charges an attempt up front, also against a per-account
+ *   bucket (`account` policy) when given an account key, and refunds it on success.
  *
  * Resilient failure handling:
  * - Raced against a strict 300ms time budget with a circuit breaker
@@ -104,7 +105,13 @@ export type GuardVerdict =
 	  };
 
 /** Route-level policies returned by `classifyRequest`. */
-export type RouteLimiterKind = Exclude<LimiterKind, "slow" | "credential">;
+export type RouteLimiterKind = Exclude<
+	LimiterKind,
+	"slow" | "credential" | "account"
+>;
+
+/** Failed-credential budgets: per client IP (`credential`) and per account (`account`). */
+type CredentialKind = Extract<LimiterKind, "credential" | "account">;
 
 export interface GuardPolicy {
 	readonly checkBans: boolean;
@@ -145,6 +152,15 @@ export interface ApiGuardOptions {
 	readonly enableLocalFallback?: boolean;
 }
 
+export interface CredentialAttemptOptions {
+	/**
+	 * Opaque per-account key (for example a hash of the normalized sign-in email).
+	 * The attempt is then also charged to that account's `account` bucket, so guesses
+	 * spread across many IPs are capped too. NEVER pass a raw email or credential.
+	 */
+	readonly accountKey?: string;
+}
+
 /** One credential attempt charged up front by `reserveCredentialAttempt`. */
 export interface CredentialReservation {
 	/** `limit` when the budget was already spent; nothing was charged then. */
@@ -171,11 +187,16 @@ export interface ApiGuard {
 	 */
 	recordCredentialFailure(clientIp: string): Promise<GuardVerdict>;
 	/**
-	 * Charge one credential attempt for `clientIp` before verifying it (atomic on the
-	 * shared store), so parallel attempts can never exceed the budget. Release the
-	 * reservation when the credential is valid. Never throws.
+	 * Charge one credential attempt for `clientIp` (and for `options.accountKey`, if
+	 * given) before verifying it, atomic on the shared store, so parallel attempts can
+	 * never exceed either budget. When either budget is spent nothing stays charged and
+	 * the verdict is `limit`. Release the reservation when the credential is valid.
+	 * Never throws.
 	 */
-	reserveCredentialAttempt(clientIp: string): Promise<CredentialReservation>;
+	reserveCredentialAttempt(
+		clientIp: string,
+		options?: CredentialAttemptOptions,
+	): Promise<CredentialReservation>;
 }
 
 export class GuardTimeoutError extends Error {
@@ -314,6 +335,7 @@ const STORE_UNAVAILABLE: StoreOutcome<never> = { ok: false };
 
 /** Where a consumed credential attempt was counted, for a later refund. */
 interface CredentialCharge {
+	readonly kind: CredentialKind;
 	readonly store: "shared" | "local";
 	readonly key: string;
 	/** End of the fixed window the token was taken in. */
@@ -749,31 +771,31 @@ export function createApiGuard({
 		}
 	};
 
-	const credentialWindowMs = RATE_LIMITS.credential.windowSeconds * 1000;
+	const windowMsOf = (kind: CredentialKind): number =>
+		RATE_LIMITS[kind].windowSeconds * 1000;
 
 	/**
-	 * Credential budget for one client IP (`credential` policy).
-	 * `peek` reads without consuming; `consume` charges one attempt and reports
-	 * where it was charged so a reservation can refund the same bucket.
+	 * One failed-credential bucket (`credential` per client IP, `account` per account).
+	 * `peek` reads without consuming; `consume` charges one attempt and reports where
+	 * it was charged so a reservation can refund the same bucket.
 	 */
-	const evaluateCredential = async (
-		clientIp: string,
+	const evaluateCredentialBucket = async (
+		kind: CredentialKind,
+		key: string,
 		mode: "peek" | "consume",
 	): Promise<CredentialOutcome> => {
 		const startedAt = now();
 		const perfStart = performance.now();
 
 		try {
-			const ip = normalizeIp(clientIp);
-			if (ip && isLoopbackIp(ip)) return { verdict: ALLOW };
-			const key = clientBucketKey(ip);
-			const localKey = `credential:${key}`;
-			const cfg = RATE_LIMITS.credential;
+			const localKey = `${kind}:${key}`;
+			const cfg = RATE_LIMITS[kind];
+			const windowMs = windowMsOf(kind);
 
 			const stored = await runOnStore(
 				async ({ limiters }): Promise<RateLimitResult> => {
-					if (mode === "consume") return limiters.credential.limit(key);
-					const snapshot = await limiters.credential.getRemaining(key);
+					if (mode === "consume") return limiters[kind].limit(key);
+					const snapshot = await limiters[kind].getRemaining(key);
 					return { ...snapshot, success: snapshot.remaining > 0 };
 				},
 				startedAt,
@@ -785,13 +807,13 @@ export function createApiGuard({
 					? localLimiter.consume(
 							localKey,
 							cfg.localFallbackLimit,
-							credentialWindowMs,
+							windowMs,
 							startedAt,
 						)
 					: localLimiter.peek(
 							localKey,
 							cfg.localFallbackLimit,
-							credentialWindowMs,
+							windowMs,
 							startedAt,
 						);
 			};
@@ -802,18 +824,18 @@ export function createApiGuard({
 			const verdict = !result
 				? ALLOW
 				: result.success
-					? toAllowVerdict(result, "credential", fallback)
-					: toLimitVerdict(result, "credential", fallback);
+					? toAllowVerdict(result, kind, fallback)
+					: toLimitVerdict(result, kind, fallback);
 			// A denied attempt is never charged, by Upstash or by the local limiter
 			const charge: CredentialCharge | undefined =
 				mode === "consume" && result?.success
 					? fallback
-						? { store: "local", key: localKey, reset: result.reset }
-						: { store: "shared", key, reset: result.reset }
+						? { kind, store: "local", key: localKey, reset: result.reset }
+						: { kind, store: "shared", key, reset: result.reset }
 					: undefined;
 
 			emitEvent({
-				policy: "credential",
+				policy: kind,
 				verdict: verdict.kind,
 				durationMs: performance.now() - perfStart,
 				...(stored.ok === false
@@ -832,6 +854,25 @@ export function createApiGuard({
 		}
 	};
 
+	/** The per-client-IP credential budget; loopback clients are never limited. */
+	const evaluateCredential = async (
+		clientIp: string,
+		mode: "peek" | "consume",
+	): Promise<CredentialOutcome> => {
+		try {
+			const ip = normalizeIp(clientIp);
+			if (ip && isLoopbackIp(ip)) return { verdict: ALLOW };
+			return await evaluateCredentialBucket(
+				"credential",
+				clientBucketKey(ip),
+				mode,
+			);
+		} catch (error) {
+			console.error("API guard could not evaluate credential attempt", error);
+			return { verdict: ALLOW };
+		}
+	};
+
 	/** Refund one reserved credential attempt to the bucket that was charged. */
 	const refundCredential = async (charge: CredentialCharge): Promise<void> => {
 		const at = now();
@@ -840,13 +881,12 @@ export function createApiGuard({
 		if (at + budgetMs >= charge.reset) return;
 		try {
 			if (charge.store === "local") {
-				localLimiter.refund(charge.key, credentialWindowMs, at);
+				localLimiter.refund(charge.key, windowMsOf(charge.kind), at);
 				return;
 			}
 			// If the store is unavailable the attempt stays counted, which fails safe
 			await runOnStore(
-				({ limiters }) =>
-					limiters.credential.limit(charge.key, { rate: -1 }),
+				({ limiters }) => limiters[charge.kind].limit(charge.key, { rate: -1 }),
 				at,
 			);
 		} catch (error) {
@@ -854,17 +894,47 @@ export function createApiGuard({
 		}
 	};
 
+	const refundAll = async (
+		charges: readonly CredentialCharge[],
+	): Promise<void> => {
+		await Promise.all(charges.map(refundCredential));
+	};
+
 	const reserveCredentialAttempt = async (
 		clientIp: string,
+		options: CredentialAttemptOptions = {},
 	): Promise<CredentialReservation> => {
-		const { verdict, charge } = await evaluateCredential(clientIp, "consume");
-		let pending = charge;
-		return {
+		const refused = (verdict: GuardVerdict): CredentialReservation => ({
 			verdict,
+			release: async () => undefined,
+		});
+
+		const byIp = await evaluateCredential(clientIp, "consume");
+		if (byIp.verdict.kind === "limit") return refused(byIp.verdict);
+		const charges: CredentialCharge[] = byIp.charge ? [byIp.charge] : [];
+
+		const accountKey = options.accountKey?.trim();
+		if (accountKey) {
+			const byAccount = await evaluateCredentialBucket(
+				"account",
+				accountKey,
+				"consume",
+			);
+			if (byAccount.verdict.kind === "limit") {
+				// Refused before anything is checked, so the IP attempt is given back
+				await refundAll(charges);
+				return refused(byAccount.verdict);
+			}
+			if (byAccount.charge) charges.push(byAccount.charge);
+		}
+
+		let pending: readonly CredentialCharge[] = charges;
+		return {
+			verdict: byIp.verdict,
 			release: async () => {
 				const toRefund = pending;
-				pending = undefined;
-				if (toRefund) await refundCredential(toRefund);
+				pending = [];
+				await refundAll(toRefund);
 			},
 		};
 	};

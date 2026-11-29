@@ -263,7 +263,7 @@ const displayName = ref("");
 const showPassword = ref(false);
 
 const passwordRules = computed(() => [
-	{ label: "8+ chars", met: password.value.length >= 8 },
+	{ label: "12+ chars", met: password.value.length >= 12 },
 	{ label: "Uppercase", met: /[A-Z]/.test(password.value) },
 	{ label: "Lowercase", met: /[a-z]/.test(password.value) },
 	{ label: "Number", met: /\d/.test(password.value) },

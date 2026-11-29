@@ -18,17 +18,26 @@
  * User login endpoint
  * POST /api/auth/login
  * Type-safe with Effect Schema
+ *
+ * Every attempt is charged up front to the failed-credential budget of the client IP
+ * (`credential`, shared with API keys) and of the account (`account`, keyed by a hash
+ * of the email), and given back only when the password is right. Once either budget
+ * is spent the answer is `429` without checking the password.
  */
 
 import { createError, defineEventHandler, readBody } from "h3";
+import { apiGuard } from "../../../lib/api-guard";
+import { getClientIP } from "../../../lib/get-ip";
 import { GET_USER_BY_EMAIL_WITH_PASSWORD } from "../../../lib/graphql/operations";
 import { AuthResponse, LoginRequest } from "../../../server/schemas/index";
 import {
 	generateSessionToken,
+	loginAccountKey,
 	setSessionCookie,
 	verifyPassword,
 } from "../../utils/auth";
 import { executeQuery } from "../../utils/graphql";
+import { rateLimitExceeded } from "../../utils/rate-limit-response";
 
 // Constant dummy scrypt hash used when an email does not exist so response timing matches
 const DUMMY_PASSWORD_HASH =
@@ -50,6 +59,15 @@ export default defineEventHandler(async (event) => {
 	}
 
 	const { email, password } = validatedBody;
+	const normalizedEmail = email.toLowerCase();
+
+	const reservation = await apiGuard.reserveCredentialAttempt(
+		getClientIP(event),
+		{ accountKey: loginAccountKey(normalizedEmail) },
+	);
+	if (reservation.verdict.kind === "limit") {
+		throw rateLimitExceeded(event, reservation.verdict);
+	}
 
 	try {
 		// Get user by email with password hash
@@ -62,10 +80,12 @@ export default defineEventHandler(async (event) => {
 				password_hash: string;
 				created_at: string;
 			}>;
-		}>(GET_USER_BY_EMAIL_WITH_PASSWORD, { email: email.toLowerCase() });
+		}>(GET_USER_BY_EMAIL_WITH_PASSWORD, { email: normalizedEmail });
 
 		if (queryError) {
 			console.error("GraphQL query error:", queryError);
+			// A server fault is not a failed guess
+			await reservation.release();
 			throw createError({
 				statusCode: 500,
 				statusMessage: "Failed to authenticate user",
@@ -95,6 +115,9 @@ export default defineEventHandler(async (event) => {
 			});
 		}
 
+		// Right password: give the reserved attempt back
+		await reservation.release();
+
 		// Generate session token and set HttpOnly cookie
 		const token = generateSessionToken(user.id);
 		setSessionCookie(event, token);
@@ -118,6 +141,7 @@ export default defineEventHandler(async (event) => {
 		}
 
 		console.error("Login error:", error);
+		await reservation.release();
 		throw createError({
 			statusCode: 500,
 			statusMessage: "Failed to login",

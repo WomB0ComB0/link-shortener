@@ -182,6 +182,18 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
 	}
 }
 
+/**
+ * Rate-limit key for password attempts on one account: a keyed hash of the
+ * normalized email, so Redis keys never hold the address and cannot be reversed
+ * with a dictionary of emails.
+ */
+export function loginAccountKey(email: string): string {
+	return createHmac("sha256", getSessionTokenSecret())
+		.update(`login-account:${email.trim().toLowerCase()}`)
+		.digest("hex")
+		.slice(0, 32);
+}
+
 function getSessionTokenSecret(): string {
 	const secret = useRuntimeConfig().JWT_SECRET || process.env.JWT_SECRET;
 	if (!secret) {

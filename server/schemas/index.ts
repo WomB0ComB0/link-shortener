@@ -94,8 +94,8 @@ export const EmailSchema = pipe(
 );
 
 /**
- * Password Schema - Strong password requirements
- * - At least 8 characters
+ * Password Schema - Strong password requirements (checked on registration only)
+ * - At least 12 characters
  * - At least one uppercase letter
  * - At least one lowercase letter
  * - At least one number
@@ -103,8 +103,8 @@ export const EmailSchema = pipe(
 export const PasswordSchema = pipe(
 	S.String,
 	S.check(
-		S.isMinLength(8, {
-			message: "Password must be at least 8 characters",
+		S.isMinLength(12, {
+			message: "Password must be at least 12 characters",
 		}),
 		S.makeFilter((password) => /[A-Z]/.test(password), {
 			message: "Password must contain at least one uppercase letter",
@@ -118,7 +118,7 @@ export const PasswordSchema = pipe(
 	),
 	S.annotate({
 		description:
-			"A strong password with at least 8 characters, one uppercase, one lowercase, and one number",
+			"A strong password with at least 12 characters, one uppercase, one lowercase, and one number",
 	}),
 );
 
