@@ -16,7 +16,7 @@
 2. **Write Path & Short-Code Generation**:
    - Cryptographically unbiased Base62 rejection sampling (`< 248`, zero modulo bias), default length `7` (`62^7 ≈ 3.52T` codes; legacy 6-char codes remain supported).
    - Atomic `INSERT` with up to 5 collision retries on random codes (no `SELECT`-then-`INSERT` race condition) and immediate `409 Conflict` on taken custom aliases.
-   - URL normalization via WHATWG `URL`, reserved-route blocklist, and `<= 1 year` expiry cap for anonymous creations.
+   - URL normalization via WHATWG `URL`, reserved-route blocklist, future-only expiry, and every link owned by the signed-in user or `sk_` key holder that created it.
 
 3. **9-Stage Synchronous URL Security & OSINT Pipeline**:
    - Runs on both link creation (`POST /api/links/create`) and destination edits (`PATCH /api/links/update`):
@@ -45,12 +45,12 @@
 |---|---|---|
 | `GET /{code}` | Public (`100 req/60s`) | Single-hop `302 Found` redirect (`404` missing, `410` disabled/expired, `503` outage) |
 | `GET /api/{code}` | Public (`100 req/60s`) | Backwards-compatible redirect alias |
-| `POST /api/links/create` | Session, `sk_` API key, or master password (`10 req/60s`) | Verify and create short link |
-| `PATCH /api/links/update` | Owner session/API key or master password | Edit destination (re-verified), active flag, or expiry + invalidate cache |
-| `DELETE /api/links/delete` | Owner session/API key or master password | Delete link + invalidate cache |
+| `POST /api/links/create` | Session or `sk_` API key (`10 req/60s`) | Verify and create short link |
+| `PATCH /api/links/update` | Owner session/API key | Edit destination (re-verified), active flag, or expiry + invalidate cache |
+| `DELETE /api/links/delete` | Owner session/API key | Delete link + invalidate cache |
 | `GET /api/links/me` | Session | List authenticated user's links |
 | `GET /api/links/public` | Public | List public showcase links |
-| `GET /api/links/analytics?shortLinkId={uuid}` | Owner session/API key or master password | Inspect link click analytics |
+| `GET /api/links/analytics?shortLinkId={uuid}` | Owner session/API key | Inspect link click analytics |
 | `GET /api/security/verify?url={url}` | Public | Run 9-stage URL security & OSINT verification |
 | `GET /api/health` | Public (unthrottled) | Hasura + Redis readiness and live redirect SLO/cache/analytics telemetry |
 | `GET /api/og?title=…&description=…` | Public (unthrottled) | Dynamic `1200x630` Live Console OpenGraph PNG |

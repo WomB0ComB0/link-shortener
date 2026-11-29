@@ -5,26 +5,21 @@ const {
 	getClientIP,
 	getUserIdFromHeaders,
 	recordCredentialFailure,
-	release,
 	reserveCredentialAttempt,
 	verifyApiKeyFromHeaders,
-	verifyMasterPassword,
 } = vi.hoisted(() => ({
 	checkCredentialLockout: vi.fn(),
 	getClientIP: vi.fn(),
 	getUserIdFromHeaders: vi.fn(),
 	recordCredentialFailure: vi.fn(),
-	release: vi.fn(),
 	reserveCredentialAttempt: vi.fn(),
 	verifyApiKeyFromHeaders: vi.fn(),
-	verifyMasterPassword: vi.fn(),
 }));
 
 vi.mock("../utils/auth.js", () => ({
 	getUserIdFromHeaders,
 	verifyApiKeyFromHeaders,
 }));
-vi.mock("../utils/helpers.js", () => ({ verifyMasterPassword }));
 vi.mock("../../lib/api-guard", () => ({
 	apiGuard: {
 		checkCredentialLockout,
@@ -77,8 +72,6 @@ describe("authentication middleware", () => {
 		getClientIP.mockReturnValue("203.0.113.9");
 		checkCredentialLockout.mockResolvedValue(ALLOW);
 		recordCredentialFailure.mockResolvedValue(ALLOW);
-		release.mockResolvedValue(undefined);
-		reserveCredentialAttempt.mockResolvedValue({ verdict: ALLOW, release });
 	});
 
 	it("allows public routes without credentials", async () => {
@@ -121,31 +114,54 @@ describe("authentication middleware", () => {
 		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
 	});
 
-	it("reserves an attempt before checking the master password and returns it only on success", async () => {
-		verifyMasterPassword.mockImplementationOnce(() => {
-			expect(reserveCredentialAttempt).toHaveBeenCalledWith("203.0.113.9");
-			return true;
-		});
-		await expect(
-			authMiddleware({
-				path: "/api/keys/create",
-				headers: { "x-master-password": "correct" },
-			} as never),
-		).resolves.toBeUndefined();
-		expect(release).toHaveBeenCalledTimes(1);
+	it("accepts a valid session on protected link routes without touching the credential limiter", async () => {
+		getUserIdFromHeaders.mockReturnValue("user-id");
+		const event = protectedEvent({});
 
-		verifyMasterPassword.mockReturnValueOnce(false);
-		await expect(
-			authMiddleware({
-				path: "/api/keys/create",
-				headers: { "x-master-password": "wrong" },
-			} as never),
-		).rejects.toMatchObject({ statusCode: 403 });
-		// The reservation itself is the failure record: kept, never released or double-counted
-		expect(reserveCredentialAttempt).toHaveBeenCalledTimes(2);
-		expect(release).toHaveBeenCalledTimes(1);
+		await expect(authMiddleware(event as never)).resolves.toBeUndefined();
+		expect(event.context?.user).toEqual({ id: "user-id" });
+		expect(checkCredentialLockout).not.toHaveBeenCalled();
+		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		"/api/links/create",
+		"/api/links/update",
+		"/api/links/delete",
+		"/api/links/analytics",
+	])("ignores an x-master-password header on %s", async (path) => {
+		const event = protectedEvent({ "x-master-password": "anything" }, path);
+
+		await expect(authMiddleware(event as never)).rejects.toMatchObject({
+			statusCode: 401,
+			message: expect.stringContaining("sk_ API key"),
+		});
+		expect(event.context?.user).toBeUndefined();
+		expect(checkCredentialLockout).not.toHaveBeenCalled();
+		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
 		expect(recordCredentialFailure).not.toHaveBeenCalled();
 	});
+
+	it.each(["/api/keys/list", "/api/keys/create", "/api/keys/revoke"])(
+		"rejects %s without a session, even with an x-master-password header",
+		async (path) => {
+			const attempts: Record<string, string>[] = [
+				{},
+				{ "x-master-password": "anything" },
+			];
+			for (const headers of attempts) {
+				const event = protectedEvent(headers, path);
+				await expect(authMiddleware(event as never)).rejects.toMatchObject({
+					statusCode: 401,
+					message: "Authentication required: sign in to manage API keys",
+				});
+				expect(event.context?.user).toBeUndefined();
+			}
+			expect(checkCredentialLockout).not.toHaveBeenCalled();
+			expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+			expect(recordCredentialFailure).not.toHaveBeenCalled();
+		},
+	);
 
 	it("counts a wrong sk_ key as a failed credential attempt", async () => {
 		await expect(
@@ -160,32 +176,30 @@ describe("authentication middleware", () => {
 		expect(recordCredentialFailure).toHaveBeenCalledWith("203.0.113.9");
 	});
 
-	it("counts a wrong master password on protected link routes through its reservation", async () => {
-		verifyMasterPassword.mockReturnValueOnce(false);
-		await expect(
-			authMiddleware(protectedEvent({ "x-master-password": "wrong" }) as never),
-		).rejects.toMatchObject({ statusCode: 403 });
-		expect(reserveCredentialAttempt).toHaveBeenCalledTimes(1);
-		expect(release).not.toHaveBeenCalled();
-		expect(recordCredentialFailure).not.toHaveBeenCalled();
-	});
-
-	it("releases the reservation when a valid sk_ key accompanies a master password", async () => {
+	it("decides on the sk_ key alone when an x-master-password header comes with it", async () => {
 		verifyApiKeyFromHeaders.mockResolvedValueOnce("api-key-user");
-		const event = protectedEvent({
+		const valid = protectedEvent({
 			authorization: "Bearer sk_valid_key_123456",
 			"x-master-password": "anything",
 		});
+		await expect(authMiddleware(valid as never)).resolves.toBeUndefined();
+		expect(valid.context?.user).toEqual({ id: "api-key-user" });
+		expect(recordCredentialFailure).not.toHaveBeenCalled();
 
-		await expect(authMiddleware(event as never)).resolves.toBeUndefined();
-		expect(event.context?.user).toEqual({ id: "api-key-user" });
-		expect(release).toHaveBeenCalledTimes(1);
-		expect(verifyMasterPassword).not.toHaveBeenCalled();
+		const wrong = protectedEvent({
+			authorization: "Bearer sk_wrong_key_123456",
+			"x-master-password": "anything",
+		});
+		await expect(authMiddleware(wrong as never)).rejects.toMatchObject({
+			statusCode: 401,
+		});
+		expect(wrong.context?.user).toBeUndefined();
+		expect(recordCredentialFailure).toHaveBeenCalledTimes(1);
+		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
 	});
 
 	it("returns 429 to a locked-out client before verifying any credential", async () => {
 		checkCredentialLockout.mockResolvedValue(LOCKED);
-		reserveCredentialAttempt.mockResolvedValue({ verdict: LOCKED, release });
 
 		const keyEvent = protectedEvent({
 			authorization: "Bearer sk_guess_123456789",
@@ -198,21 +212,8 @@ describe("authentication middleware", () => {
 			expect.any(String),
 		);
 
-		await expect(
-			authMiddleware(protectedEvent({ "x-master-password": "guess" }) as never),
-		).rejects.toMatchObject({ statusCode: 429 });
-		await expect(
-			authMiddleware({
-				path: "/api/keys/revoke",
-				headers: { "x-master-password": "guess" },
-				node: { res: { setHeader: vi.fn() } },
-			} as never),
-		).rejects.toMatchObject({ statusCode: 429 });
-
 		expect(verifyApiKeyFromHeaders).not.toHaveBeenCalled();
-		expect(verifyMasterPassword).not.toHaveBeenCalled();
 		expect(recordCredentialFailure).not.toHaveBeenCalled();
-		expect(release).not.toHaveBeenCalled();
 	});
 
 	it("returns 429 when a recorded sk_ key failure exceeds the budget", async () => {
@@ -276,11 +277,11 @@ describe("authentication middleware", () => {
 			expect(verifyApiKeyFromHeaders).not.toHaveBeenCalled();
 		});
 
-		it("does not accept or check the master password", async () => {
+		it("ignores an x-master-password header", async () => {
 			const event = protectedEvent({ "x-master-password": "anything" }, ME);
 			await expect(authMiddleware(event as never)).resolves.toBeUndefined();
 			expect(event.context?.user).toBeUndefined();
-			expect(verifyMasterPassword).not.toHaveBeenCalled();
+			expect(checkCredentialLockout).not.toHaveBeenCalled();
 			expect(reserveCredentialAttempt).not.toHaveBeenCalled();
 		});
 	});

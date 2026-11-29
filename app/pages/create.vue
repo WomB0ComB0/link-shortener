@@ -58,11 +58,7 @@
 							Redirect configuration
 						</h2>
 						<p class="mt-0.5 tile-meta text-muted-foreground">
-							{{
-								isAuthenticated
-									? "Authenticated session · no master password needed"
-									: "Anonymous mode · master password required"
-							}}
+							{{ sessionStatus }}
 						</p>
 					</div>
 
@@ -183,57 +179,36 @@
 						</div>
 					</div>
 
-					<!-- Master Password (only if not authenticated) -->
-					<div v-if="!isAuthenticated" class="border-t border-hairline pt-5">
-						<div class="mb-1.5 flex items-baseline justify-between gap-2">
-							<label for="masterPassword" class="tile-label text-foreground">
-								Master Password <span class="text-down">*</span>
-							</label>
-							<NuxtLink
-								to="/auth"
-								class="tile-meta text-brand-ink hover:underline"
-							>
-								Sign in instead →
-							</NuxtLink>
-						</div>
-						<div class="console-field-shell">
-							<span
-								class="flex items-center pl-3 text-faint"
+					<!-- Sign-in prompt (signed-out visitors) -->
+					<div
+						v-if="showSignInPrompt"
+						role="status"
+						class="flex flex-col gap-3 rounded-tile border border-hairline bg-surface-2 p-4 sm:flex-row sm:items-center sm:justify-between"
+					>
+						<div class="flex items-start gap-2.5">
+							<UIcon
+								name="i-heroicons-lock-closed"
+								class="mt-0.5 size-4 shrink-0 text-faint"
 								aria-hidden="true"
-							>
-								<UIcon name="i-heroicons-lock-closed" class="size-4" />
-							</span>
-							<input
-								id="masterPassword"
-								v-model="masterPassword"
-								:type="showMasterPassword ? 'text' : 'password'"
-								placeholder="Enter master password"
-								:disabled="loading"
-								autocomplete="current-password"
 							/>
-							<button
-								type="button"
-								class="flex cursor-pointer items-center px-3 text-faint transition-colors hover:text-foreground"
-								:aria-label="showMasterPassword ? 'Hide secret' : 'Reveal secret'"
-								:aria-pressed="showMasterPassword"
-								@click="showMasterPassword = !showMasterPassword"
-							>
-								<UIcon
-									:name="showMasterPassword ? 'i-heroicons-eye-slash' : 'i-heroicons-eye'"
-									class="size-4"
-									aria-hidden="true"
-								/>
-							</button>
+							<div>
+								<p class="tile-label text-foreground">Sign in required</p>
+								<p class="mt-0.5 tile-meta text-muted-foreground">
+									Short links are created from your account. For scripts, sign in
+									and mint an <span class="mono-token">sk_</span> API key.
+								</p>
+							</div>
 						</div>
-						<p class="mt-1.5 tile-meta text-faint">
-							Required for anonymous link creation
-						</p>
+						<NuxtLink to="/auth" class="console-btn console-btn-primary shrink-0">
+							<UIcon name="i-heroicons-user" class="size-4 shrink-0" aria-hidden="true" />
+							<span>Sign in to create links</span>
+						</NuxtLink>
 					</div>
 
 					<div class="pt-1">
 						<button
 							type="submit"
-							:disabled="loading || (!isAuthenticated && !masterPassword) || !originalUrl"
+							:disabled="!canSubmit"
 							class="console-btn console-btn-primary h-11 w-full"
 						>
 							<UIcon
@@ -461,10 +436,9 @@ import type { StatusTone } from "../components/StatusDot.vue";
 import { useAuth, useCopyToClipboard, useFetcher } from "../composables";
 
 const { get: fetchGet, post: fetchPost, FetcherError } = useFetcher();
-const { isAuthenticated, syncFromStorage } = useAuth();
+const { isAuthenticated, sessionChecked, syncFromStorage, refreshUser } =
+	useAuth();
 
-const masterPassword = ref("");
-const showMasterPassword = ref(false);
 const originalUrl = ref("");
 const customAlias = ref("");
 const expiresAt = ref("");
@@ -543,9 +517,20 @@ const aliasValid = computed(() => {
 const canSubmit = computed(
 	() =>
 		!loading.value &&
-		(isAuthenticated.value || Boolean(masterPassword.value)) &&
+		isAuthenticated.value &&
 		Boolean(originalUrl.value.trim()),
 );
+
+// Only prompt once the session lookup has finished, so signed-in users see no flash
+const showSignInPrompt = computed(
+	() => sessionChecked.value && !isAuthenticated.value,
+);
+
+const sessionStatus = computed(() => {
+	if (isAuthenticated.value) return "Signed in · links are saved to your account";
+	if (!sessionChecked.value) return "Checking your session…";
+	return "Sign in to create short links";
+});
 
 const previewSlug = computed(() => {
 	if (result.value?.shortUrl) return result.value.shortUrl;
@@ -702,6 +687,8 @@ async function fetchRecentLinks() {
 }
 
 async function createLink() {
+	if (!canSubmit.value) return;
+
 	loading.value = true;
 	error.value = "";
 	securityBlocked.value = false;
@@ -709,13 +696,7 @@ async function createLink() {
 	result.value = null;
 
 	try {
-		const headers: Record<string, string> = {};
-
-		// Authenticated sessions use the HttpOnly cookie automatically; anonymous mode sends master password
-		if (!isAuthenticated.value && masterPassword.value) {
-			headers["x-master-password"] = masterPassword.value;
-		}
-
+		// The HttpOnly session cookie authenticates the request
 		const parsedExpiresAt = expiresAt.value
 			? new Date(expiresAt.value).toISOString()
 			: undefined;
@@ -730,7 +711,6 @@ async function createLink() {
 				expiresAt: parsedExpiresAt,
 			},
 			{
-				headers,
 				retries: 2,
 				timeout: 15000,
 				onError: (err) => {
@@ -766,6 +746,10 @@ async function createLink() {
 			securityBlocked.value =
 				Boolean(verificationPayload) ||
 				/security\s+(violation|warning|verification|risk)/i.test(message);
+			// The session ended while the page was open: re-check it so the sign-in prompt shows
+			if (err.status === 401) {
+				await refreshUser();
+			}
 		} else {
 			error.value = err?.message || "Failed to create short link";
 		}

@@ -46,6 +46,17 @@ describe("PATCH /api/links/update", () => {
 		invalidateRedirectCache.mockClear();
 	});
 
+	it("rejects requests without an authenticated user before loading the link", async () => {
+		getUserIdFromHeaders.mockReturnValueOnce(null);
+
+		await expect(updateHandler({ context: {} } as never)).rejects.toMatchObject({
+			statusCode: 401,
+		});
+		expect(readBody).not.toHaveBeenCalled();
+		expect(executeQuery).not.toHaveBeenCalled();
+		expect(executeMutation).not.toHaveBeenCalled();
+	});
+
 	it("rejects non-owners with 403", async () => {
 		readBody.mockResolvedValueOnce({ id: LINK_ID, isActive: false });
 		executeQuery.mockResolvedValueOnce({

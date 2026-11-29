@@ -75,7 +75,7 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 		metrics.reset();
 		delete process.env.ADMIN_BYPASS_SECRET;
 
-		getUserIdFromHeaders.mockResolvedValue("user-123");
+		getUserIdFromHeaders.mockReturnValue("user-123");
 		readBody.mockResolvedValue({
 			originalUrl: "https://example.com/page",
 			customAlias: "my-alias",
@@ -176,6 +176,17 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 		expect(verifyLink).not.toHaveBeenCalled();
 	});
 
+	it("rejects requests without an authenticated user before doing any work", async () => {
+		getUserIdFromHeaders.mockReturnValueOnce(null);
+
+		await expect(createLinkHandler(makeEvent())).rejects.toMatchObject({
+			statusCode: 401,
+		});
+		expect(readBody).not.toHaveBeenCalled();
+		expect(verifyLink).not.toHaveBeenCalled();
+		expect(executeMutation).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		"__nuxt_error",
 		"__nuxt_island",
@@ -211,25 +222,23 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 		expect(executeMutation).not.toHaveBeenCalled();
 	});
 
-	it("ignores spoofed userId in request body and enforces anonymous 1-year expiry cap", async () => {
-		getUserIdFromHeaders.mockResolvedValueOnce(null);
-		const twoYearsFromNow = new Date(Date.now() + 730 * 24 * 60 * 60 * 1000);
+	it("rejects an expiry in the past before running verification", async () => {
 		readBody.mockResolvedValueOnce({
-			originalUrl: "https://EXAMPLE.COM/page",
-			customAlias: "anon-too-long",
-			expiresAt: twoYearsFromNow.toISOString(),
+			originalUrl: "https://example.com/page",
+			expiresAt: new Date(Date.now() - 60_000).toISOString(),
 		});
 
 		await expect(createLinkHandler(makeEvent())).rejects.toMatchObject({
 			statusCode: 400,
-			message: expect.stringContaining("1 year"),
+			message: expect.stringContaining("future"),
 		});
+		expect(verifyLink).not.toHaveBeenCalled();
+	});
 
-		// Valid anonymous creation normalizes host and strips spoofed userId
-		getUserIdFromHeaders.mockResolvedValueOnce(null);
+	it("attributes the link to the authenticated user, never a userId from the body", async () => {
 		readBody.mockResolvedValueOnce({
 			originalUrl: "HTTPS://EXAMPLE.COM/page",
-			customAlias: "anon-link",
+			customAlias: "owned-link",
 			userId: "550e8400-e29b-41d4-a716-446655440000",
 		});
 		verifyLink.mockResolvedValueOnce(safeVerification());
@@ -238,8 +247,8 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 				insert_short_links_one: {
 					id: "550e8400-e29b-41d4-a716-446655440001",
 					original_url: "https://example.com/page",
-					short_url: "anon-link",
-					custom_alias: "anon-link",
+					short_url: "owned-link",
+					custom_alias: "owned-link",
 					created_at: "2026-01-01T00:00:00.000Z",
 				},
 			},
@@ -251,7 +260,7 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 		expect(executeMutation).toHaveBeenCalledWith(
 			expect.any(String),
 			expect.objectContaining({
-				userId: null,
+				userId: "user-123",
 				originalUrl: "https://example.com/page",
 			}),
 		);

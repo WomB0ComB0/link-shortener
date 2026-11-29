@@ -22,8 +22,8 @@ import {
 	ShortLinkWithAnalytics,
 	UUIDSchema,
 } from "../../../server/schemas/index";
-import { getUserIdFromHeaders } from "../../../server/utils/auth";
 import { executeQuery } from "../../../server/utils/graphql";
+import { requireUserId } from "../../../server/utils/require-user";
 import { validateSync } from "../../../server/utils/validation";
 
 const GET_LINK_ANALYTICS_FLAT = `
@@ -60,6 +60,7 @@ const isMissingRelationshipError = (error: unknown): boolean =>
 		error.message.includes("field 'clicks' not found"));
 
 export default defineEventHandler(async (event) => {
+	const authenticatedUserId = requireUserId(event);
 	const query = getQuery(event);
 
 	// Validate shortLinkId is a valid UUID
@@ -68,8 +69,6 @@ export default defineEventHandler(async (event) => {
 		query.shortLinkId,
 		"Short link ID must be a valid UUID",
 	);
-	const authenticatedUserId =
-		event.context?.user?.id ?? getUserIdFromHeaders(event);
 
 	// Query Hasura for the short link and its analytics
 	let link: {
@@ -171,7 +170,7 @@ export default defineEventHandler(async (event) => {
 		});
 	}
 
-	if (authenticatedUserId && link.user_id !== authenticatedUserId) {
+	if (link.user_id !== authenticatedUserId) {
 		throw createError({
 			statusCode: 403,
 			statusMessage: "Forbidden",

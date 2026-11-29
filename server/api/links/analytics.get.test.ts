@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { executeQuery, getQuery, getUserIdFromHeaders } = vi.hoisted(() => ({
 	executeQuery: vi.fn(),
@@ -17,11 +17,31 @@ vi.mock("../../../server/utils/auth", () => ({ getUserIdFromHeaders }));
 
 import analyticsHandler from "./analytics.get";
 
+const OWNER_EVENT = { context: { user: { id: "owner-user" } } } as never;
+
 describe("link analytics endpoint", () => {
+	beforeEach(() => {
+		executeQuery.mockReset();
+		getQuery.mockReset();
+		getUserIdFromHeaders.mockReset();
+		getUserIdFromHeaders.mockReturnValue(null);
+	});
+
+	it("rejects requests without an authenticated user before querying", async () => {
+		getQuery.mockReturnValueOnce({
+			shortLinkId: "550e8400-e29b-41d4-a716-446655440000",
+		});
+
+		await expect(analyticsHandler({} as never)).rejects.toMatchObject({
+			statusCode: 401,
+		});
+		expect(executeQuery).not.toHaveBeenCalled();
+	});
+
 	it("rejects malformed link IDs", async () => {
 		getQuery.mockReturnValueOnce({ shortLinkId: "not-a-uuid" });
 
-		await expect(analyticsHandler({} as never)).rejects.toMatchObject({
+		await expect(analyticsHandler(OWNER_EVENT)).rejects.toMatchObject({
 			statusCode: 400,
 		});
 	});
@@ -50,17 +70,16 @@ describe("link analytics endpoint", () => {
 		});
 	});
 
-	it("returns mapped analytics for a public link", async () => {
+	it("returns mapped analytics to the link owner", async () => {
 		getQuery.mockReturnValueOnce({
 			shortLinkId: "550e8400-e29b-41d4-a716-446655440000",
 		});
-		getUserIdFromHeaders.mockReturnValueOnce(null);
 		executeQuery.mockResolvedValueOnce({
 			data: {
 				short_links: [
 					{
 						id: "550e8400-e29b-41d4-a716-446655440000",
-						user_id: null,
+						user_id: "owner-user",
 						short_url: "abc123",
 						original_url: "https://example.com",
 						custom_alias: null,
@@ -75,7 +94,7 @@ describe("link analytics endpoint", () => {
 			error: null,
 		});
 
-		const result = await analyticsHandler({} as never);
+		const result = await analyticsHandler(OWNER_EVENT);
 
 		expect(result).toMatchObject({
 			id: "550e8400-e29b-41d4-a716-446655440000",
@@ -89,13 +108,12 @@ describe("link analytics endpoint", () => {
 		getQuery.mockReturnValueOnce({
 			shortLinkId: "550e8400-e29b-41d4-a716-446655440000",
 		});
-		getUserIdFromHeaders.mockReturnValueOnce(null);
 		executeQuery.mockResolvedValueOnce({
 			data: {
 				short_links: [
 					{
 						id: "550e8400-e29b-41d4-a716-446655440000",
-						user_id: null,
+						user_id: "owner-user",
 						short_url: "resume-tour",
 						original_url: "https://mikeodnis.dev/resume",
 						custom_alias: "resume-tour",
@@ -120,7 +138,7 @@ describe("link analytics endpoint", () => {
 			error: null,
 		});
 
-		const result = await analyticsHandler({} as never);
+		const result = await analyticsHandler(OWNER_EVENT);
 
 		expect(result).toMatchObject({
 			id: "550e8400-e29b-41d4-a716-446655440000",

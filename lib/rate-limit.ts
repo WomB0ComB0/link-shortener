@@ -172,9 +172,9 @@ export const RATE_LIMITS = {
 		localFallbackLimit: 1,
 		identityBucket: false,
 	},
-	// Admin-credential and API-key attempts per client IP. A master-password attempt
-	// takes a token before it is verified (refunded on success); a wrong API key is
-	// recorded after its lookup. A 429's reset (end of the current fixed window) is
+	// Failed API-key attempts per client IP: a wrong key is recorded after its lookup
+	// (an attempt reserved up front with `reserveCredentialAttempt` is refunded on
+	// success instead). A 429's reset (end of the current fixed window) is
 	// when the next attempt is accepted at the latest, not when the full budget returns.
 	credential: {
 		tokens: 5,

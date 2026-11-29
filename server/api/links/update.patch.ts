@@ -32,9 +32,9 @@ import { invalidateRedirectCache } from "../../../server/cache/redirect-cache";
 import { metrics } from "../../../server/observability/metrics";
 import { UpdateShortLinkRequest } from "../../../server/schemas/index";
 import { verifyLink } from "../../../server/security/verification-pipeline";
-import { getUserIdFromHeaders } from "../../../server/utils/auth";
 import { executeMutation, executeQuery } from "../../../server/utils/graphql";
 import { normalizeDestinationUrl } from "../../../server/utils/helpers";
+import { requireUserId } from "../../../server/utils/require-user";
 import { validateAsync } from "../../../server/utils/validation";
 
 interface ShortLinkRow {
@@ -49,8 +49,7 @@ interface ShortLinkRow {
 }
 
 export default defineEventHandler(async (event) => {
-	const authenticatedUserId: string | null =
-		event.context?.user?.id ?? getUserIdFromHeaders(event);
+	const authenticatedUserId = requireUserId(event);
 
 	const rawBody = await readBody(event);
 	const body = await validateAsync(UpdateShortLinkRequest, rawBody);
@@ -76,8 +75,7 @@ export default defineEventHandler(async (event) => {
 		});
 	}
 
-	// Owner check (master-password admin has authenticatedUserId === null)
-	if (authenticatedUserId && existing.user_id !== authenticatedUserId) {
+	if (existing.user_id !== authenticatedUserId) {
 		throw createError({
 			statusCode: 403,
 			statusMessage: "Forbidden",
