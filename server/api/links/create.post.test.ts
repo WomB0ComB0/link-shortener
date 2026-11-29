@@ -176,6 +176,41 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 		expect(verifyLink).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		"__nuxt_error",
+		"__nuxt_island",
+		"_nuxt",
+		"_fonts",
+		"_vercel",
+		"_ipx",
+		"_anything",
+	])("refuses the framework-internal alias %s before verifying or inserting", async (alias) => {
+		readBody.mockResolvedValueOnce({
+			originalUrl: "https://example.com/page",
+			customAlias: alias,
+		});
+
+		await expect(createLinkHandler(makeEvent())).rejects.toMatchObject({
+			statusCode: 400,
+		});
+		expect(verifyLink).not.toHaveBeenCalled();
+		expect(executeMutation).not.toHaveBeenCalled();
+	});
+
+	it("refuses reserved names regardless of case", async () => {
+		for (const alias of ["Dashboard", "API", "Auth"]) {
+			readBody.mockResolvedValueOnce({
+				originalUrl: "https://example.com/page",
+				customAlias: alias,
+			});
+			await expect(createLinkHandler(makeEvent())).rejects.toMatchObject({
+				statusCode: 400,
+				message: expect.stringContaining("reserved"),
+			});
+		}
+		expect(executeMutation).not.toHaveBeenCalled();
+	});
+
 	it("ignores spoofed userId in request body and enforces anonymous 1-year expiry cap", async () => {
 		getUserIdFromHeaders.mockResolvedValueOnce(null);
 		const twoYearsFromNow = new Date(Date.now() + 730 * 24 * 60 * 60 * 1000);

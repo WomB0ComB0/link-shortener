@@ -15,6 +15,7 @@
  */
 
 import { pipe, Schema as S } from "effect";
+import { hasReservedAliasPrefix, isReservedAlias } from "../constants/index";
 
 /**
  * URL Schema - Validates HTTP/HTTPS URLs
@@ -39,7 +40,8 @@ export const UrlSchema = pipe(
 );
 
 /**
- * Custom Alias Schema - Alphanumeric, hyphens, underscores only
+ * Custom Alias Schema - Alphanumeric, hyphens, underscores only, and never a
+ * leading "_" or "." (those paths belong to Nuxt, Nitro, and the host)
  */
 export const CustomAliasSchema = pipe(
 	S.String,
@@ -52,6 +54,11 @@ export const CustomAliasSchema = pipe(
 		message:
 			"Custom alias must be 1-50 characters and contain only letters, numbers, hyphens, and underscores",
 	}),
+	S.check(
+		S.makeFilter((alias: string) => !hasReservedAliasPrefix(alias), {
+			message: "Custom alias cannot start with an underscore or a dot",
+		}),
+	),
 );
 
 /**
@@ -542,7 +549,7 @@ export const validateUrl = (url: string): boolean => {
 export const validateCustomAlias = (alias: string): boolean => {
 	try {
 		S.decodeSync(CustomAliasSchema)(alias);
-		return true;
+		return !isReservedAlias(alias);
 	} catch {
 		return false;
 	}
