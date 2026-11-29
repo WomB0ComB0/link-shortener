@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { executeMutation, executeQuery } = vi.hoisted(() => ({
 	executeMutation: vi.fn(),
@@ -18,8 +18,10 @@ import {
 	readSessionClaim,
 	resolveSessionUserId,
 	revokeUserSessions,
-	SESSION_COOKIE_NAME,
 	SESSION_RENEW_AFTER_MS,
+	clearSessionCookie,
+	sessionCookieName,
+	setSessionCookie,
 	shouldRenewSession,
 	verifyPassword,
 	verifySessionToken,
@@ -123,7 +125,7 @@ describe("authentication utilities", () => {
 			getUserIdFromHeaders({
 				node: {
 					req: {
-						headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` },
+						headers: { cookie: `${sessionCookieName()}=${token}` },
 					},
 				},
 			}),
@@ -149,7 +151,7 @@ describe("authentication utilities", () => {
 				req: {
 					headers: {
 						authorization: `Bearer ${bearer}`,
-						cookie: `${SESSION_COOKIE_NAME}=not-a-token`,
+						cookie: `${sessionCookieName()}=not-a-token`,
 					},
 				},
 			},
@@ -223,7 +225,7 @@ describe("session revocation", () => {
 
 	function cookieEvent(token: string) {
 		return {
-			node: { req: { headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` } } },
+			node: { req: { headers: { cookie: `${sessionCookieName()}=${token}` } } },
 		};
 	}
 
@@ -279,5 +281,64 @@ describe("session revocation", () => {
 
 		executeMutation.mockResolvedValueOnce({ data: null, error: new Error("down") });
 		await expect(revokeUserSessions(userId, 3)).resolves.toBe(false);
+	});
+});
+
+describe("session cookie", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	function responseEvent() {
+		const headers: Record<string, string | string[]> = {};
+		return {
+			headers,
+			event: {
+				node: {
+					req: { headers: {} },
+					res: {
+						getHeader: (name: string) => headers[name.toLowerCase()],
+						setHeader: (name: string, value: string | string[]) => {
+							headers[name.toLowerCase()] = value;
+						},
+					},
+				},
+			},
+		};
+	}
+
+	const cookies = (headers: Record<string, string | string[]>) =>
+		([] as string[]).concat(headers["set-cookie"] ?? []);
+
+	it("uses a __Host- prefixed, Secure, host-only cookie in production", () => {
+		vi.stubEnv("NODE_ENV", "production");
+		const { event, headers } = responseEvent();
+
+		setSessionCookie(event, "session-token-value");
+
+		expect(sessionCookieName()).toBe("__Host-links_session");
+		const [cookie] = cookies(headers);
+		expect(cookie).toMatch(/^__Host-links_session=session-token-value;/);
+		expect(cookie).toContain("Path=/");
+		expect(cookie).toContain("Secure");
+		expect(cookie).toContain("HttpOnly");
+		expect(cookie).toContain("SameSite=Lax");
+		expect(cookie).not.toMatch(/Domain=/i);
+	});
+
+	it("clears the same cookie name it sets", () => {
+		vi.stubEnv("NODE_ENV", "production");
+		const { event, headers } = responseEvent();
+
+		clearSessionCookie(event);
+
+		const [cookie] = cookies(headers);
+		expect(cookie).toMatch(/^__Host-links_session=;/);
+		expect(cookie).toContain("Max-Age=0");
+	});
+
+	it("keeps the unprefixed name for plain-HTTP development", () => {
+		vi.stubEnv("NODE_ENV", "development");
+		expect(sessionCookieName()).toBe("links_session");
 	});
 });

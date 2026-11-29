@@ -49,6 +49,7 @@ const SERVER_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // Nitro bundled with `nuxt` (not a direct dependency).
 const NUXT_TEST_FILE_IGNORE = ["**/*.{spec,test}.{js,cts,mts,ts,jsx,tsx}"];
 const CHAIN_MODULES: Record<string, () => Promise<{ default: Middleware }>> = {
+	"025-same-origin.ts": () => import("./025-same-origin") as never,
 	"03-rate-limit.ts": () => import("./03-rate-limit") as never,
 	"04-auth.ts": () => import("./04-auth") as never,
 };
@@ -73,7 +74,12 @@ function apiRequest(
 ) {
 	return {
 		path,
-		headers: new Headers({ "x-vercel-forwarded-for": ip, ...headers }),
+		// Same-origin by default, as the app's own fetches are
+		headers: new Headers({
+			"x-vercel-forwarded-for": ip,
+			"sec-fetch-site": "same-origin",
+			...headers,
+		}),
 		node: { req: { method }, res: { setHeader: vi.fn() } },
 		context: {} as { user?: { id: string } },
 	};
@@ -128,15 +134,55 @@ describe("rate-limit + auth middleware chain", () => {
 		);
 	});
 
-	it("registers rate limiting before auth in Nitro's middleware order", async () => {
+	it("registers the same-origin guard, then rate limiting, then auth in Nitro's middleware order", async () => {
 		await expect(nitroMiddlewareOrder()).resolves.toEqual([
 			"00-security-headers.ts",
 			"01-request-id.ts",
 			"02-shortlink-redirect.ts",
+			"025-same-origin.ts",
 			"03-rate-limit.ts",
 			"04-auth.ts",
 		]);
-		expect(chain).toHaveLength(2);
+		expect(chain).toHaveLength(3);
+	});
+
+	it("refuses forged cross-site writes before charging any rate-limit or credential budget", async () => {
+		const ip = "203.0.113.31";
+		const forged: Array<[string, string, Record<string, string>, number]> = [
+			// HTML form login (login CSRF)
+			[
+				"POST",
+				"/api/auth/login",
+				{
+					"sec-fetch-site": "cross-site",
+					"content-type": "application/x-www-form-urlencoded",
+					"content-length": "40",
+				},
+				415,
+			],
+			// JSON from another site, or from a sibling subdomain
+			[
+				"POST",
+				"/api/auth/register",
+				{ "sec-fetch-site": "cross-site", "content-type": "application/json" },
+				403,
+			],
+			[
+				"POST",
+				"/api/keys/create",
+				{ "sec-fetch-site": "same-site", "content-type": "application/json" },
+				403,
+			],
+			["POST", "/api/auth/logout", { "sec-fetch-site": "same-site" }, 403],
+		];
+		for (const [method, path, headers, status] of forged) {
+			await expect(
+				statusOf(apiRequest(method, path, ip, headers)),
+				path,
+			).resolves.toBe(status);
+		}
+		expect(Object.values(memory.charged).flat()).toHaveLength(0);
+		expect(harness.resolveSessionUserId).not.toHaveBeenCalled();
 	});
 
 	it("ignores x-master-password on link routes without spending the credential budget", async () => {

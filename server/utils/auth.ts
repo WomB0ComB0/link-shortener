@@ -43,7 +43,7 @@ import {
 import { executeMutation, executeQuery } from "./graphql";
 import { hashApiKey } from "./helpers";
 
-export const SESSION_COOKIE_NAME = "links_session";
+const SESSION_COOKIE_BASE_NAME = "links_session";
 /** Lifetime of a session token; active sessions are renewed (see `shouldRenewSession`). */
 export const SESSION_MAX_AGE_SECONDS = 3 * 24 * 60 * 60; // 3 days
 /** Age after which `/api/auth/me` re-issues the session token (sliding expiry). */
@@ -237,13 +237,26 @@ function getSessionTokenSecret(): string {
 	return secret;
 }
 
+const usesSecureCookies = (): boolean => process.env.NODE_ENV === "production";
+
+/**
+ * Session cookie name. In production it carries the `__Host-` prefix, so browsers
+ * accept it only when Secure, host-only and `Path=/`, and a sibling subdomain can
+ * neither plant nor overwrite it. Plain-HTTP dev servers keep the unprefixed name.
+ */
+export function sessionCookieName(): string {
+	return usesSecureCookies()
+		? `__Host-${SESSION_COOKIE_BASE_NAME}`
+		: SESSION_COOKIE_BASE_NAME;
+}
+
 /**
  * Attach the signed session token as an HttpOnly, SameSite=Lax cookie.
  */
 export function setSessionCookie(event: any, token: string): void {
-	setCookie(event, SESSION_COOKIE_NAME, token, {
+	setCookie(event, sessionCookieName(), token, {
 		httpOnly: true,
-		secure: process.env.NODE_ENV === "production",
+		secure: usesSecureCookies(),
 		sameSite: "lax",
 		path: "/",
 		maxAge: SESSION_MAX_AGE_SECONDS,
@@ -254,9 +267,9 @@ export function setSessionCookie(event: any, token: string): void {
  * Clear the HttpOnly session cookie on logout.
  */
 export function clearSessionCookie(event: any): void {
-	deleteCookie(event, SESSION_COOKIE_NAME, {
+	deleteCookie(event, sessionCookieName(), {
 		httpOnly: true,
-		secure: process.env.NODE_ENV === "production",
+		secure: usesSecureCookies(),
 		sameSite: "lax",
 		path: "/",
 	});
@@ -270,7 +283,7 @@ export interface SessionClaim {
 /**
  * The validly signed, unexpired session token on the request, from either:
  * 1. `Authorization: Bearer <session-token>` header (programmatic/session clients)
- * 2. `links_session` HttpOnly cookie (browser sessions)
+ * 2. The HttpOnly session cookie (browser sessions; see `sessionCookieName`)
  *
  * Not checked against revocation; authenticate with `resolveSessionUserId`.
  */
@@ -284,7 +297,7 @@ export function readSessionClaim(event: any): SessionClaim | null {
 		}
 	}
 
-	const cookieToken = getCookie(event, SESSION_COOKIE_NAME);
+	const cookieToken = getCookie(event, sessionCookieName());
 	if (cookieToken) {
 		const payload = verifySessionToken(cookieToken);
 		if (payload) return { token: cookieToken, payload };

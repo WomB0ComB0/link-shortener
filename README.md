@@ -131,6 +131,8 @@ Client-IP rate limits, bans, and the credential cap read the client IP from the 
 | `GET /api/health` | Public status / `HEALTH_METRICS_TOKEN` for metrics | Exempt | Public: `healthy` (`200`) or `degraded` (`503`). With `Authorization: Bearer <HEALTH_METRICS_TOKEN>`: Hasura/Redis latency, redirect SLO (`p50`/`p95`/`p99`), cache hit ratio, & rate-limiter metrics |
 | `GET /api/og`, `/opengraph-image`, `/twitter-image` | Public | Exempt | `1200x630` Live Console OpenGraph PNG cards (`/api/og` renders only the page cards registered in `app/constants/page-cards.ts`, otherwise the site card) |
 
+State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE` on `/api/*`) must send a JSON body (`Content-Type: application/json`, otherwise `415`). Without an `Authorization` header they must also come from the site itself (`Sec-Fetch-Site: same-origin`, or a matching `Origin`), otherwise `403`; this includes login and register. Scripts authenticate with `Authorization: Bearer sk_...`, which skips the origin check. In production the session cookie is named `__Host-links_session` (Secure, host-only, `Path=/`).
+
 All rate-limited responses emit both IETF draft headers (`RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`) and legacy `X-RateLimit-*` headers, plus RFC 9110 `Retry-After` on `429`.
 
 ### Create a link example
@@ -170,7 +172,7 @@ server/security/     9-stage URL, DNS, SSL, redirect, phishing, malware, DNSBL, 
 server/cache/        Multi-tier L1 LRU + single-flight + Upstash Redis redirect cache
 server/analytics/    Non-blocking privacy-preserving batched click buffer
 server/observability/ In-process SLO, cache, and rate-limiter metrics registry
-server/middleware/   Security headers, request ID, single-hop redirect, distributed rate limiting, then auth (Nitro runs them in file-name order)
+server/middleware/   Security headers, request ID, single-hop redirect, same-origin/JSON guard, distributed rate limiting, then auth (Nitro runs them in file-name order)
 server/schemas/      Effect v4 Schema definitions
 lib/                 Effect v4 fetcher, distributed api-guard, local fallback limiter, Redis & GraphQL helpers
 migrations/          PostgreSQL schema & index migrations
