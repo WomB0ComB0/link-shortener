@@ -20,7 +20,7 @@ import { apiGuard } from "../../lib/api-guard";
 import { getClientIP } from "../../lib/get-ip";
 import { normalizeRequestPath } from "../../lib/request-path";
 import {
-	getUserIdFromHeaders,
+	resolveSessionUserId,
 	verifyApiKeyFromHeaders,
 } from "../utils/auth.js";
 import { rateLimitExceeded } from "../utils/rate-limit-response";
@@ -137,6 +137,7 @@ const matchesAny = (path: string, routes: readonly string[]): boolean =>
  * rate-limited clients are rejected before any credential is checked.
  *
  * Least-privilege rules:
+ * - Sessions count only while not revoked (their version matches `session_version`).
  * - `/api/keys/*`: requires an interactive user session (HttpOnly cookie or session Bearer);
  *   `sk_` API keys cannot mint/revoke other API keys, and nothing else is accepted.
  * - `/api/links/*` protected routes: accept a session cookie/Bearer or an active hashed
@@ -159,7 +160,8 @@ export default defineEventHandler(async (event: H3Event) => {
 		return;
 	}
 
-	const sessionUserId = getUserIdFromHeaders(event);
+	// Signature, expiry and revocation (session_version) are all checked here
+	const sessionUserId = await resolveSessionUserId(event);
 	if (sessionUserId) {
 		setAuthenticatedUser(event, sessionUserId);
 		return;

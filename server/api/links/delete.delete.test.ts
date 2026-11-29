@@ -3,14 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const {
 	getQuery,
 	readBody,
-	getUserIdFromHeaders,
 	executeQuery,
 	executeMutation,
 	invalidateRedirectCache,
 } = vi.hoisted(() => ({
 	getQuery: vi.fn(),
 	readBody: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
 	executeQuery: vi.fn(),
 	executeMutation: vi.fn(),
 	invalidateRedirectCache: vi.fn().mockResolvedValue(undefined),
@@ -23,7 +21,6 @@ vi.mock("h3", () => ({
 	getQuery,
 	readBody,
 }));
-vi.mock("../../../server/utils/auth", () => ({ getUserIdFromHeaders }));
 vi.mock("../../../server/utils/graphql", () => ({
 	executeQuery,
 	executeMutation,
@@ -40,7 +37,6 @@ describe("DELETE /api/links/delete", () => {
 	beforeEach(() => {
 		getQuery.mockReset();
 		readBody.mockReset();
-		getUserIdFromHeaders.mockReset();
 		executeQuery.mockReset();
 		executeMutation.mockReset();
 		invalidateRedirectCache.mockClear();
@@ -82,7 +78,6 @@ describe("DELETE /api/links/delete", () => {
 	});
 
 	it("rejects requests without an authenticated user before loading the link", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce(null);
 		getQuery.mockReturnValueOnce({ id: LINK_ID });
 
 		await expect(deleteHandler({ context: {} } as never)).rejects.toMatchObject({

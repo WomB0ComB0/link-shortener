@@ -16,7 +16,6 @@
 
 import { createError, defineEventHandler } from "h3";
 import { GET_USER_LINKS } from "../../../lib/graphql/operations";
-import { getUserIdFromHeaders } from "../../../server/utils/auth";
 import { executeQuery } from "../../../server/utils/graphql";
 
 const GET_USER_LINKS_FLAT = `
@@ -48,9 +47,9 @@ const isMissingRelationshipError = (error: unknown): boolean =>
 	error instanceof Error && error.message.includes("clicks_aggregate");
 
 export default defineEventHandler(async (event) => {
-	// Session cookie/Bearer, or an sk_ API key already verified by the 04-auth middleware
-	// (which counts wrong keys); this handler never looks API keys up itself
-	const userId = event.context?.user?.id ?? getUserIdFromHeaders(event);
+	// Set by the 04-auth middleware for a current session or a verified sk_ API key
+	// (it counts wrong keys); this handler never reads credentials itself
+	const userId = event.context?.user?.id;
 
 	if (!userId) {
 		throw createError({

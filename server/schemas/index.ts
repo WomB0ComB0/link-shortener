@@ -401,7 +401,8 @@ export class LoginRequest extends S.Class<LoginRequest>("LoginRequest")({
 	password: S.String, // Don't validate on login, just check
 }) {}
 
-// Auth Response - Returned from register/login
+// Auth Response - Returned from login. The session token travels only in the
+// HttpOnly cookie, never in the body.
 export class AuthResponse extends S.Class<AuthResponse>("AuthResponse")({
 	user: S.Struct({
 		id: UUIDSchema,
@@ -410,14 +411,15 @@ export class AuthResponse extends S.Class<AuthResponse>("AuthResponse")({
 		photoUrl: S.NullishOr(S.String),
 		createdAt: S.DateFromString,
 	}),
-	token: JwtTokenSchema,
 }) {}
 
-// Session Token Payload
+// Session Token Payload. `ver` is the user's session_version at sign-in; a token
+// whose version no longer matches has been revoked.
 export class SessionTokenPayload extends S.Class<SessionTokenPayload>(
 	"SessionTokenPayload",
 )({
 	userId: UUIDSchema,
+	ver: pipe(S.Number, S.check(S.isInt(), S.isGreaterThanOrEqualTo(0))),
 	iat: pipe(S.Number, S.check(S.isInt(), S.isGreaterThan(0))),
 	exp: pipe(S.Number, S.check(S.isInt(), S.isGreaterThan(0))),
 }) {}

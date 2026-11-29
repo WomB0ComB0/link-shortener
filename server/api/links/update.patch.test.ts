@@ -2,14 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
 	readBody,
-	getUserIdFromHeaders,
 	executeQuery,
 	executeMutation,
 	verifyLink,
 	invalidateRedirectCache,
 } = vi.hoisted(() => ({
 	readBody: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
 	executeQuery: vi.fn(),
 	executeMutation: vi.fn(),
 	verifyLink: vi.fn(),
@@ -22,7 +20,6 @@ vi.mock("h3", () => ({
 		Object.assign(new Error(String(input.message)), input),
 	readBody,
 }));
-vi.mock("../../../server/utils/auth", () => ({ getUserIdFromHeaders }));
 vi.mock("../../../server/utils/graphql", () => ({
 	executeQuery,
 	executeMutation,
@@ -39,7 +36,6 @@ const LINK_ID = "550e8400-e29b-41d4-a716-446655440010";
 describe("PATCH /api/links/update", () => {
 	beforeEach(() => {
 		readBody.mockReset();
-		getUserIdFromHeaders.mockReset();
 		executeQuery.mockReset();
 		executeMutation.mockReset();
 		verifyLink.mockReset();
@@ -47,7 +43,6 @@ describe("PATCH /api/links/update", () => {
 	});
 
 	it("rejects requests without an authenticated user before loading the link", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce(null);
 
 		await expect(updateHandler({ context: {} } as never)).rejects.toMatchObject({
 			statusCode: 401,

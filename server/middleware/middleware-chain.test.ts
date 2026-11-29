@@ -11,6 +11,7 @@ import {
 const harness = vi.hoisted(() => ({
 	memory: null as { backend: unknown } | null,
 	getUserIdFromHeaders: vi.fn(),
+	resolveSessionUserId: vi.fn(),
 	verifyApiKeyFromHeaders: vi.fn(),
 }));
 
@@ -29,6 +30,7 @@ vi.mock("../../lib/api-guard", async (importOriginal) => {
 });
 vi.mock("../utils/auth", () => ({
 	getUserIdFromHeaders: harness.getUserIdFromHeaders,
+	resolveSessionUserId: harness.resolveSessionUserId,
 	verifyApiKeyFromHeaders: harness.verifyApiKeyFromHeaders,
 }));
 vi.mock("h3", () => ({
@@ -117,6 +119,7 @@ describe("rate-limit + auth middleware chain", () => {
 		memory = createMemoryGuardBackend();
 		harness.memory = memory;
 		harness.getUserIdFromHeaders.mockReturnValue(null);
+		harness.resolveSessionUserId.mockResolvedValue(null);
 		harness.verifyApiKeyFromHeaders.mockImplementation(
 			async (event: { headers: Headers }) =>
 				event.headers.get("authorization") === `Bearer ${VALID_KEY}`

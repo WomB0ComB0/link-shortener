@@ -17,6 +17,11 @@
 /**
  * Authentication utilities for user sessions (HttpOnly cookie + Bearer),
  * scrypt password hashing, and hashed `sk_` API key verification.
+ *
+ * Session tokens are HMAC-signed and carry the user's `session_version` at sign-in.
+ * `resolveSessionUserId` checks that version against the database, so bumping it
+ * (logout, `revokeUserSessions`) revokes every outstanding token of that user, and
+ * tokens of deleted users stop working at once.
  */
 
 import {
@@ -39,7 +44,10 @@ import { executeMutation, executeQuery } from "./graphql";
 import { hashApiKey } from "./helpers";
 
 export const SESSION_COOKIE_NAME = "links_session";
-const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
+/** Lifetime of a session token; active sessions are renewed (see `shouldRenewSession`). */
+export const SESSION_MAX_AGE_SECONDS = 3 * 24 * 60 * 60; // 3 days
+/** Age after which `/api/auth/me` re-issues the session token (sliding expiry). */
+export const SESSION_RENEW_AFTER_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 const SCRYPT_KEY_LENGTH = 64;
 const SCRYPT_SALT_BYTES = 16;
@@ -54,6 +62,27 @@ const LOOKUP_API_KEY_BY_HASH = `
       id
       user_id
       expires_at
+    }
+  }
+`;
+
+const GET_USER_SESSION_VERSION = `
+  query GetUserSessionVersion($userId: uuid!) {
+    users_by_pk(id: $userId) {
+      session_version
+    }
+  }
+`;
+
+// Conditional on the version the token carries, so a stale token cannot keep
+// bumping it and signing the user out again
+const REVOKE_USER_SESSIONS = `
+  mutation RevokeUserSessions($userId: uuid!, $version: Int!) {
+    update_users(
+      where: { id: { _eq: $userId }, session_version: { _eq: $version } }
+      _inc: { session_version: 1 }
+    ) {
+      affected_rows
     }
   }
 `;
@@ -118,13 +147,19 @@ export function verifyPassword(password: string, hash: string): boolean {
 }
 
 /**
- * Generate a signed HMAC-SHA256 session token.
+ * Generate a signed HMAC-SHA256 session token bound to the user's current
+ * `session_version` (read at sign-in).
  */
-export function generateSessionToken(userId: string): string {
+export function generateSessionToken(
+	userId: string,
+	sessionVersion: number,
+): string {
+	const now = Date.now();
 	const payload = new SessionTokenPayload({
 		userId,
-		iat: Date.now(),
-		exp: Date.now() + SESSION_MAX_AGE_SECONDS * 1000,
+		ver: sessionVersion,
+		iat: now,
+		exp: now + SESSION_MAX_AGE_SECONDS * 1000,
 	});
 
 	const encodedPayload = Buffer.from(JSON.stringify(payload)).toString(
@@ -227,28 +262,107 @@ export function clearSessionCookie(event: any): void {
 	});
 }
 
+export interface SessionClaim {
+	readonly token: string;
+	readonly payload: SessionTokenPayload;
+}
+
 /**
- * Extract a session-authenticated user ID from either:
+ * The validly signed, unexpired session token on the request, from either:
  * 1. `Authorization: Bearer <session-token>` header (programmatic/session clients)
  * 2. `links_session` HttpOnly cookie (browser sessions)
+ *
+ * Not checked against revocation; authenticate with `resolveSessionUserId`.
  */
-export function getUserIdFromHeaders(event: any): string | null {
+export function readSessionClaim(event: any): SessionClaim | null {
 	const authHeader = getHeader(event, "authorization");
 	if (authHeader?.startsWith("Bearer ")) {
 		const token = authHeader.substring(7).trim();
 		if (token && !token.startsWith("sk_")) {
-			const decoded = verifySessionToken(token);
-			if (decoded?.userId) return decoded.userId;
+			const payload = verifySessionToken(token);
+			if (payload) return { token, payload };
 		}
 	}
 
 	const cookieToken = getCookie(event, SESSION_COOKIE_NAME);
 	if (cookieToken) {
-		const decoded = verifySessionToken(cookieToken);
-		if (decoded?.userId) return decoded.userId;
+		const payload = verifySessionToken(cookieToken);
+		if (payload) return { token: cookieToken, payload };
 	}
 
 	return null;
+}
+
+/**
+ * User ID claimed by a validly signed session token, without the revocation check.
+ * Only for decisions that need no authentication, such as picking a rate-limit
+ * bucket; use `resolveSessionUserId` to authenticate.
+ */
+export function getUserIdFromHeaders(event: any): string | null {
+	return readSessionClaim(event)?.payload.userId ?? null;
+}
+
+/** True when the token was issued for the user's current session version. */
+export function isCurrentSession(
+	payload: SessionTokenPayload,
+	sessionVersion: unknown,
+): boolean {
+	return typeof sessionVersion === "number" && payload.ver === sessionVersion;
+}
+
+/** True when an active session token is old enough to be re-issued. */
+export function shouldRenewSession(
+	payload: SessionTokenPayload,
+	now: number = Date.now(),
+): boolean {
+	return now - payload.iat >= SESSION_RENEW_AFTER_MS;
+}
+
+/**
+ * The session on the request if it is validly signed, unexpired, and not revoked:
+ * its version must still match the user's `session_version`. A missing user, a
+ * revoked token, or a failed lookup all yield `null` (fails closed).
+ */
+export async function resolveSession(
+	event: any,
+): Promise<SessionClaim | null> {
+	const claim = readSessionClaim(event);
+	if (!claim) return null;
+
+	const { data, error } = await executeQuery<{
+		users_by_pk: { session_version: number } | null;
+	}>(GET_USER_SESSION_VERSION, { userId: claim.payload.userId });
+
+	if (error) {
+		console.error("Session lookup failed:", error);
+		return null;
+	}
+	const sessionVersion = data?.users_by_pk?.session_version;
+	return isCurrentSession(claim.payload, sessionVersion) ? claim : null;
+}
+
+/** Authenticated session user ID (signature, expiry and revocation checked), or `null`. */
+export async function resolveSessionUserId(event: any): Promise<string | null> {
+	return (await resolveSession(event))?.payload.userId ?? null;
+}
+
+/**
+ * Revoke every session of `userId` issued at `sessionVersion` by bumping the
+ * user's `session_version`. Returns `false` when the update failed.
+ */
+export async function revokeUserSessions(
+	userId: string,
+	sessionVersion: number,
+): Promise<boolean> {
+	const { error } = await executeMutation(REVOKE_USER_SESSIONS, {
+		userId,
+		version: sessionVersion,
+	});
+	if (error) {
+		console.error("Session revocation failed:", error);
+		return false;
+	}
+	return true;
 }
 
 /**
@@ -304,7 +418,7 @@ export async function resolveAuthenticatedUserId(
 	event: any,
 	options: { allowApiKey?: boolean } = { allowApiKey: true },
 ): Promise<string | null> {
-	const sessionUserId = getUserIdFromHeaders(event);
+	const sessionUserId = await resolveSessionUserId(event);
 	if (sessionUserId) return sessionUserId;
 
 	if (options.allowApiKey !== false) {

@@ -3,21 +3,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const {
 	checkCredentialLockout,
 	getClientIP,
-	getUserIdFromHeaders,
+	resolveSessionUserId,
 	recordCredentialFailure,
 	reserveCredentialAttempt,
 	verifyApiKeyFromHeaders,
 } = vi.hoisted(() => ({
 	checkCredentialLockout: vi.fn(),
 	getClientIP: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
+	resolveSessionUserId: vi.fn(),
 	recordCredentialFailure: vi.fn(),
 	reserveCredentialAttempt: vi.fn(),
 	verifyApiKeyFromHeaders: vi.fn(),
 }));
 
 vi.mock("../utils/auth.js", () => ({
-	getUserIdFromHeaders,
+	resolveSessionUserId,
 	verifyApiKeyFromHeaders,
 }));
 vi.mock("../../lib/api-guard", () => ({
@@ -67,7 +67,7 @@ function protectedEvent(
 describe("authentication middleware", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		getUserIdFromHeaders.mockReturnValue(null);
+		resolveSessionUserId.mockResolvedValue(null);
 		verifyApiKeyFromHeaders.mockResolvedValue(null);
 		getClientIP.mockReturnValue("203.0.113.9");
 		checkCredentialLockout.mockResolvedValue(ALLOW);
@@ -82,7 +82,7 @@ describe("authentication middleware", () => {
 	});
 
 	it("accepts a valid session on /api/keys/* and sets event.context.user", async () => {
-		getUserIdFromHeaders.mockReturnValue("user-id");
+		resolveSessionUserId.mockResolvedValue("user-id");
 		const event: { path: string; context?: { user?: { id: string } } } = {
 			path: "/api/keys/list",
 		};
@@ -91,6 +91,20 @@ describe("authentication middleware", () => {
 		expect(event.context?.user).toEqual({ id: "user-id" });
 		expect(verifyApiKeyFromHeaders).not.toHaveBeenCalled();
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
+	});
+
+	it("treats a revoked or unknown session as signed out", async () => {
+		// resolveSessionUserId checks the token against session_version and answers null
+		resolveSessionUserId.mockResolvedValue(null);
+		const event: { path: string; context?: { user?: { id: string } } } = {
+			path: "/api/keys/list",
+		};
+
+		await expect(authMiddleware(event as never)).rejects.toMatchObject({
+			statusCode: 401,
+		});
+		expect(resolveSessionUserId).toHaveBeenCalledWith(event);
+		expect(event.context?.user).toBeUndefined();
 	});
 
 	it("accepts hashed sk_ API keys on protected link routes without counting a failure", async () => {
@@ -127,7 +141,7 @@ describe("authentication middleware", () => {
 	});
 
 	it("accepts a valid session on protected link routes without touching the credential limiter", async () => {
-		getUserIdFromHeaders.mockReturnValue("user-id");
+		resolveSessionUserId.mockResolvedValue("user-id");
 		const event = protectedEvent({});
 
 		await expect(authMiddleware(event as never)).resolves.toBeUndefined();

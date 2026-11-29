@@ -78,6 +78,7 @@ export default defineEventHandler(async (event) => {
 				display_name: string | null;
 				photo_url: string | null;
 				password_hash: string;
+				session_version: number;
 				created_at: string;
 			}>;
 		}>(GET_USER_BY_EMAIL_WITH_PASSWORD, { email: normalizedEmail });
@@ -118,8 +119,8 @@ export default defineEventHandler(async (event) => {
 		// Right password: give the reserved attempt back
 		await reservation.release();
 
-		// Generate session token and set HttpOnly cookie
-		const token = generateSessionToken(user.id);
+		// The token travels only in the HttpOnly cookie, bound to the session version
+		const token = generateSessionToken(user.id, user.session_version);
 		setSessionCookie(event, token);
 
 		// Return type-safe response
@@ -131,7 +132,6 @@ export default defineEventHandler(async (event) => {
 				photoUrl: user.photo_url ?? null,
 				createdAt: new Date(user.created_at),
 			},
-			token,
 		});
 
 		return response;

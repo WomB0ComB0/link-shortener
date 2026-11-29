@@ -13,7 +13,7 @@ High-throughput, security-verified URL shortener and privacy-first click analyti
 - **Distributed API rate limiter**: Upstash Redis-backed per-route policies (**Token Bucket** for `redirect`/`api`, **Sliding Window** for `auth`/`create`/`verify`/`ai`/`slow`), every request charged to its trusted-proxy client-IP bucket plus an extra per-identity bucket (`user:<id>` or hashed `apikey:<sha256-16>`) where applicable (`auth`/`verify` are IP-only; the stricter bucket wins), failed credential attempts capped per client IP (`credential`: 5 per 15 min, shared by wrong `sk_` keys and wrong passwords) and failed logins capped per account (`account`: 10 per 15 min, keyed by a hash of the email); once a budget is spent, `429` without verifying, bans and limits enforced before auth middleware, bounded in-process weighted sliding-window fallback when Redis is degraded, standard **IETF `RateLimit-*` + `RateLimit-Policy`** + `Retry-After` headers, and dedicated limiter telemetry on `/api/health` (token-protected).
 - **Unbiased short codes & atomic writes**: Cryptographically unbiased 7-character Base62 rejection sampling (legacy 6-char codes supported), atomic `INSERT` collision retries, custom aliases with reserved-route protection, and owner-authorized edits/deletions with immediate L1 + Redis cache invalidation.
 - **Privacy-first batched click analytics**: Non-blocking bounded in-memory buffer flushed in batches without storing raw IP addresses (`ip_address: null`), stripping referrer query strings and fragments.
-- **Authentication & scoped API keys**: Salted `scrypt` password hashing, signed HttpOnly session cookies / Bearer tokens, and SHA-256 hashed `sk_` developer API keys.
+- **Authentication & scoped API keys**: Salted `scrypt` password hashing, signed HttpOnly session cookies that are revocable server-side (each token carries the user's `session_version`; logout bumps it, signing out every device; 3-day lifetime renewed while in use), and SHA-256 hashed `sk_` developer API keys.
 - **Live Console UI, Dynamic OG & PWA**: Nuxt UI v4 + Tailwind CSS v4, dynamic Satori + `@resvg/resvg-js` `1200x630` OpenGraph cards (`/api/og`, `/opengraph-image`, `/twitter-image`), installable PWA with Web Share Target, and SEO/AEO/GEO endpoints (`/llms.txt`, `/llms-full.txt`, Schema.org JSON-LD).
 
 ## How it works
@@ -81,7 +81,7 @@ bun run dev
 
 The development server runs at <http://localhost:3000>.
 
-Apply the SQL migrations in `migrations/` (including `005_optimize_indexes_and_status.sql`) to PostgreSQL before using authenticated features.
+Apply the SQL migrations in `migrations/` in order (through `006_add_session_version.sql`) to PostgreSQL before using authenticated features, then reload the Hasura metadata so new columns are tracked. The app reads `users.session_version` on every signed-in request, so apply `006` before deploying code that needs it.
 
 | Table | Purpose |
 | --- | --- |
@@ -126,7 +126,7 @@ Client-IP rate limits, bans, and the credential cap read the client IP from the 
 | `GET /api/links/analytics?shortLinkId={uuid}` | Owner session / `sk_` key | `ai` (20/24h sliding window) | Inspect batched click analytics |
 | `GET /api/security/verify?url={url}` | Public | `verify` (15/60s sliding window) | Run 9-stage URL security & OSINT report |
 | `POST /api/auth/register`, `/login` | Public | `auth` (5/10s sliding window, per client IP); login failures also spend `credential` (per IP) and `account` (per email) | Register answers `202` with the same body whether or not the email is taken and never signs in; login sets the HttpOnly session cookie |
-| `POST /api/auth/logout`, `GET /api/auth/me` | Session | `api` (30/60s token bucket) | End or read the current session |
+| `POST /api/auth/logout`, `GET /api/auth/me` | Session | `api` (30/60s token bucket) | Logout revokes all of the user's sessions; `me` reads the session and renews an aging cookie |
 | `POST /api/keys/create`, `GET /list`, `POST /revoke` | Interactive session only | `api` (30/60s token bucket) | Manage SHA-256 hashed `sk_` API keys |
 | `GET /api/health` | Public status / `HEALTH_METRICS_TOKEN` for metrics | Exempt | Public: `healthy` (`200`) or `degraded` (`503`). With `Authorization: Bearer <HEALTH_METRICS_TOKEN>`: Hasura/Redis latency, redirect SLO (`p50`/`p95`/`p99`), cache hit ratio, & rate-limiter metrics |
 | `GET /api/og`, `/opengraph-image`, `/twitter-image` | Public | Exempt | `1200x630` Live Console OpenGraph PNG cards (`/api/og` renders only the page cards registered in `app/constants/page-cards.ts`, otherwise the site card) |
@@ -138,7 +138,7 @@ All rate-limited responses emit both IETF draft headers (`RateLimit-Limit`, `Rat
 ```bash
 curl -X POST https://links.mikeodnis.dev/api/links/create \
   -H 'Content-Type: application/json' \
-  -H 'Authorization: Bearer <session-or-sk-api-key>' \
+  -H 'Authorization: Bearer <sk-api-key>' \
   -d '{
     "originalUrl": "https://example.com/a-long-path",
     "customAlias": "example",

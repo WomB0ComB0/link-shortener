@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { executeQuery, getUserIdFromHeaders } = vi.hoisted(() => ({
+const { executeQuery } = vi.hoisted(() => ({
 	executeQuery: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
 }));
 
 vi.mock("h3", () => ({
@@ -11,22 +10,28 @@ vi.mock("h3", () => ({
 		Object.assign(new Error(String(input.message)), input),
 }));
 vi.mock("../../utils/graphql", () => ({ executeQuery }));
-// Only the session lookup is exposed: API keys are verified by the 04-auth middleware
-vi.mock("../../utils/auth", () => ({ getUserIdFromHeaders }));
 
 import myLinksHandler from "./me.get";
+
+const USER_EVENT = { context: { user: { id: "user-id" } } } as never;
 
 describe("user links endpoint", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 	});
 
-	it("requires authentication", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce(null);
-
+	it("requires a user verified by the auth middleware", async () => {
 		await expect(myLinksHandler({} as never)).rejects.toMatchObject({
 			statusCode: 401,
 		});
+		// Credentials on the request itself are never read here
+		await expect(
+			myLinksHandler({
+				context: {},
+				node: { req: { headers: { cookie: "links_session=signed.but-revoked" } } },
+			} as never),
+		).rejects.toMatchObject({ statusCode: 401 });
+		expect(executeQuery).not.toHaveBeenCalled();
 	});
 
 	it("uses the user that the auth middleware verified from an API key", async () => {
@@ -38,14 +43,12 @@ describe("user links endpoint", () => {
 		await expect(
 			myLinksHandler({ context: { user: { id: "key-owner" } } } as never),
 		).resolves.toEqual([]);
-		expect(getUserIdFromHeaders).not.toHaveBeenCalled();
 		expect(executeQuery).toHaveBeenCalledWith(expect.any(String), {
 			userId: "key-owner",
 		});
 	});
 
 	it("maps links and click totals", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce("user-id");
 		executeQuery.mockResolvedValueOnce({
 			data: {
 				short_links: [
@@ -64,7 +67,7 @@ describe("user links endpoint", () => {
 			error: null,
 		});
 
-		await expect(myLinksHandler({} as never)).resolves.toEqual([
+		await expect(myLinksHandler(USER_EVENT)).resolves.toEqual([
 			{
 				id: "link-id",
 				shortUrl: "abc123",
@@ -79,10 +82,9 @@ describe("user links endpoint", () => {
 	});
 
 	it("surfaces database failures", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce("user-id");
 		executeQuery.mockResolvedValueOnce({ data: null, error: new Error("down") });
 
-		await expect(myLinksHandler({} as never)).rejects.toMatchObject({
+		await expect(myLinksHandler(USER_EVENT)).rejects.toMatchObject({
 			statusCode: 500,
 		});
 	});

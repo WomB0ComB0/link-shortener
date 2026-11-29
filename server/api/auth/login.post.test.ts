@@ -46,6 +46,7 @@ const USER_ROW = {
 	id: "550e8400-e29b-41d4-a716-446655440000",
 	email: "user@example.com",
 	password_hash: "hash",
+	session_version: 3,
 	display_name: "User",
 	photo_url: null,
 	created_at: "2026-01-01T00:00:00.000Z",
@@ -159,8 +160,10 @@ describe("login endpoint", () => {
 		const result = await loginHandler({} as never);
 
 		expect(release).toHaveBeenCalledTimes(1);
-		expect(result.token).toBe("signed-session-token-123");
+		// The token goes only into the HttpOnly cookie, bound to the session version
+		expect(result).not.toHaveProperty("token");
 		expect(result.user.email).toBe("user@example.com");
+		expect(generateSessionToken).toHaveBeenCalledWith(USER_ROW.id, 3);
 		expect(setSessionCookie).toHaveBeenCalledWith({}, "signed-session-token-123");
 		expect(executeQuery).toHaveBeenLastCalledWith(expect.any(String), {
 			email: "user@example.com",

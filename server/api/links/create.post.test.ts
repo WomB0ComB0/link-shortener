@@ -3,14 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const {
 	getHeader,
 	readBody,
-	getUserIdFromHeaders,
 	verifyLink,
 	executeMutation,
 	invalidateRedirectCache,
 } = vi.hoisted(() => ({
 	getHeader: vi.fn(),
 	readBody: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
 	verifyLink: vi.fn(),
 	executeMutation: vi.fn(),
 	invalidateRedirectCache: vi.fn().mockResolvedValue(undefined),
@@ -23,7 +21,6 @@ vi.mock("h3", () => ({
 	getHeader,
 	readBody,
 }));
-vi.mock("../../../server/utils/auth", () => ({ getUserIdFromHeaders }));
 vi.mock("../../../server/security/verification-pipeline", () => ({
 	verifyLink,
 }));
@@ -37,8 +34,12 @@ vi.mock("../../../server/cache/redirect-cache", () => ({
 import { metrics } from "../../../server/observability/metrics";
 import createLinkHandler from "./create.post";
 
-function makeEvent() {
-	return { context: {}, node: { req: { headers: {} } } } as never;
+/** A request the auth middleware accepted for `userId` (none when `null`). */
+function makeEvent(userId: string | null = "user-123") {
+	return {
+		context: userId ? { user: { id: userId } } : {},
+		node: { req: { headers: {} } },
+	} as never;
 }
 
 function safeVerification(url = "https://example.com/page") {
@@ -68,14 +69,12 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 	beforeEach(() => {
 		getHeader.mockReset();
 		readBody.mockReset();
-		getUserIdFromHeaders.mockReset();
 		verifyLink.mockReset();
 		executeMutation.mockReset();
 		invalidateRedirectCache.mockClear();
 		metrics.reset();
 		delete process.env.ADMIN_BYPASS_SECRET;
 
-		getUserIdFromHeaders.mockReturnValue("user-123");
 		readBody.mockResolvedValue({
 			originalUrl: "https://example.com/page",
 			customAlias: "my-alias",
@@ -177,9 +176,7 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 	});
 
 	it("rejects requests without an authenticated user before doing any work", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce(null);
-
-		await expect(createLinkHandler(makeEvent())).rejects.toMatchObject({
+		await expect(createLinkHandler(makeEvent(null))).rejects.toMatchObject({
 			statusCode: 401,
 		});
 		expect(readBody).not.toHaveBeenCalled();

@@ -18,37 +18,51 @@
  * User profile endpoint
  * GET /api/auth/me
  * Type-safe with Effect Schema
+ *
+ * Answers `401` (and clears the cookie) when the session is revoked or its user is
+ * gone. An active session older than `SESSION_RENEW_AFTER_MS` gets a fresh token, so
+ * sessions in use slide forward while idle ones expire.
  */
 
 import { createError, defineEventHandler } from "h3";
 import { GET_USER_BY_ID } from "../../../lib/graphql/operations";
 import { UserProfileResponse } from "../../../server/schemas/index";
-import { getUserIdFromHeaders } from "../../utils/auth";
+import {
+	clearSessionCookie,
+	generateSessionToken,
+	isCurrentSession,
+	readSessionClaim,
+	setSessionCookie,
+	shouldRenewSession,
+} from "../../utils/auth";
 import { executeQuery } from "../../utils/graphql";
+
+function unauthorized() {
+	return createError({
+		statusCode: 401,
+		statusMessage: "Unauthorized - valid token required",
+	});
+}
 
 export default defineEventHandler(async (event) => {
 	try {
-		// Get user ID from auth token (type-safe)
-		const userId = getUserIdFromHeaders(event);
-
-		if (!userId) {
-			throw createError({
-				statusCode: 401,
-				statusMessage: "Unauthorized - valid token required",
-			});
+		const claim = readSessionClaim(event);
+		if (!claim) {
+			throw unauthorized();
 		}
 
-		// Get user details
+		// One lookup serves the profile and the revocation check
 		const { data, error: queryError } = await executeQuery<{
 			users: Array<{
 				id: string;
 				email: string;
 				display_name: string | null;
 				photo_url: string | null;
+				session_version: number;
 				created_at: string;
 			}>;
 		}>(GET_USER_BY_ID, {
-			userId: userId,
+			userId: claim.payload.userId,
 		});
 
 		if (queryError) {
@@ -59,16 +73,16 @@ export default defineEventHandler(async (event) => {
 			});
 		}
 
-		const users = data?.users || [];
-
-		if (users.length === 0) {
-			throw createError({
-				statusCode: 404,
-				statusMessage: "User not found",
-			});
+		const user = data?.users?.[0];
+		if (!user || !isCurrentSession(claim.payload, user.session_version)) {
+			// Deleted user or revoked session: drop the dead cookie as well
+			clearSessionCookie(event);
+			throw unauthorized();
 		}
 
-		const user = users[0];
+		if (shouldRenewSession(claim.payload)) {
+			setSessionCookie(event, generateSessionToken(user.id, user.session_version));
+		}
 
 		// Return type-safe response
 		const response = new UserProfileResponse({

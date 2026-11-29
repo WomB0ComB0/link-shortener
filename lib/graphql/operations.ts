@@ -51,7 +51,7 @@ export const GET_USER_BY_EMAIL = `
   }
 `;
 
-// Get user by email with password (for login)
+// Get user by email with password (for login); session_version is bound into the token
 export const GET_USER_BY_EMAIL_WITH_PASSWORD = `
   query GetUserByEmailWithPassword($email: String!) {
     users(where: {email: {_eq: $email}}) {
@@ -60,12 +60,13 @@ export const GET_USER_BY_EMAIL_WITH_PASSWORD = `
       display_name
       photo_url
       password_hash
+      session_version
       created_at
     }
   }
 `;
 
-// Get user by ID
+// Get user by ID (with session_version, to check the session is not revoked)
 export const GET_USER_BY_ID = `
   query GetUserById($userId: uuid!) {
     users(where: {id: {_eq: $userId}}) {
@@ -73,6 +74,7 @@ export const GET_USER_BY_ID = `
       email
       display_name
       photo_url
+      session_version
       created_at
     }
   }

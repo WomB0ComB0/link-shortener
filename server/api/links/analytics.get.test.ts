@@ -1,9 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { executeQuery, getQuery, getUserIdFromHeaders } = vi.hoisted(() => ({
+const { executeQuery, getQuery } = vi.hoisted(() => ({
 	executeQuery: vi.fn(),
 	getQuery: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
 }));
 
 vi.mock("h3", () => ({
@@ -13,7 +12,6 @@ vi.mock("h3", () => ({
 	getQuery,
 }));
 vi.mock("../../../server/utils/graphql", () => ({ executeQuery }));
-vi.mock("../../../server/utils/auth", () => ({ getUserIdFromHeaders }));
 
 import analyticsHandler from "./analytics.get";
 
@@ -23,8 +21,6 @@ describe("link analytics endpoint", () => {
 	beforeEach(() => {
 		executeQuery.mockReset();
 		getQuery.mockReset();
-		getUserIdFromHeaders.mockReset();
-		getUserIdFromHeaders.mockReturnValue(null);
 	});
 
 	it("rejects requests without an authenticated user before querying", async () => {
@@ -50,7 +46,6 @@ describe("link analytics endpoint", () => {
 		getQuery.mockReturnValueOnce({
 			shortLinkId: "550e8400-e29b-41d4-a716-446655440000",
 		});
-		getUserIdFromHeaders.mockReturnValueOnce("different-user");
 		executeQuery.mockResolvedValueOnce({
 			data: {
 				short_links: [
@@ -65,7 +60,9 @@ describe("link analytics endpoint", () => {
 			error: null,
 		});
 
-		await expect(analyticsHandler({} as never)).rejects.toMatchObject({
+		await expect(
+			analyticsHandler({ context: { user: { id: "different-user" } } } as never),
+		).rejects.toMatchObject({
 			statusCode: 403,
 		});
 	});

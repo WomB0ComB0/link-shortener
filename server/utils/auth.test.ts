@@ -1,13 +1,26 @@
 import { createHmac } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { executeMutation, executeQuery } = vi.hoisted(() => ({
+	executeMutation: vi.fn(),
+	executeQuery: vi.fn(),
+}));
+vi.mock("./graphql", () => ({ executeMutation, executeQuery }));
+
 import {
 	generateSessionToken,
 	getUserIdFromHeaders,
 	hashPassword,
+	isCurrentSession,
 	isValidEmail,
 	isValidPassword,
 	loginAccountKey,
+	readSessionClaim,
+	resolveSessionUserId,
+	revokeUserSessions,
 	SESSION_COOKIE_NAME,
+	SESSION_RENEW_AFTER_MS,
+	shouldRenewSession,
 	verifyPassword,
 	verifySessionToken,
 } from "./auth";
@@ -52,26 +65,37 @@ describe("authentication utilities", () => {
 	it("round-trips signed session tokens", () => {
 		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
 
-		const token = generateSessionToken(userId);
+		const token = generateSessionToken(userId, 0);
 		const decoded = verifySessionToken(token);
 
 		expect(decoded?.userId).toBe(userId);
+		expect(decoded?.ver).toBe(0);
 		expect(decoded?.exp).toBeGreaterThan(decoded?.iat ?? 0);
+		// Three-day lifetime
+		expect((decoded?.exp ?? 0) - (decoded?.iat ?? 0)).toBe(3 * 24 * 60 * 60 * 1000);
 	});
 
 	it("rejects unsigned, tampered, malformed, and expired tokens", () => {
 		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
 
-		const valid = generateSessionToken(userId);
+		const valid = generateSessionToken(userId, 0);
 		const [payload] = valid.split(".");
 		const tampered = `${payload}.invalid-signature`;
 		const unsigned = payload;
 		const expired = signedToken({
 			userId,
+			ver: 0,
 			iat: Date.now() - 10_000,
 			exp: Date.now() - 1,
 		});
+		// Tokens issued before session versions existed carry no `ver`
+		const unversioned = signedToken({
+			userId,
+			iat: Date.now(),
+			exp: Date.now() + 60_000,
+		});
 
+		expect(verifySessionToken(unversioned)).toBeNull();
 		expect(verifySessionToken(tampered)).toBeNull();
 		expect(verifySessionToken(unsigned)).toBeNull();
 		expect(verifySessionToken("not-a-token")).toBeNull();
@@ -81,14 +105,14 @@ describe("authentication utilities", () => {
 	it("rejects token generation without a configured secret", () => {
 		vi.stubGlobal("useRuntimeConfig", () => ({}));
 
-		expect(() => generateSessionToken(userId)).toThrow(
+		expect(() => generateSessionToken(userId, 0)).toThrow(
 			"JWT_SECRET must be configured",
 		);
 	});
 
 	it("extracts a valid bearer user ID from request headers", () => {
 		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
-		const token = generateSessionToken(userId);
+		const token = generateSessionToken(userId, 0);
 
 		const event = {
 			node: { req: { headers: { authorization: `Bearer ${token}` } } },
@@ -114,6 +138,47 @@ describe("authentication utilities", () => {
 				node: { req: { headers: { authorization: "Basic credentials" } } },
 			}),
 		).toBeNull();
+	});
+
+	it("reads the session claim from the bearer token before the cookie", () => {
+		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
+		const bearer = generateSessionToken(userId, 4);
+
+		const claim = readSessionClaim({
+			node: {
+				req: {
+					headers: {
+						authorization: `Bearer ${bearer}`,
+						cookie: `${SESSION_COOKIE_NAME}=not-a-token`,
+					},
+				},
+			},
+		});
+		expect(claim?.token).toBe(bearer);
+		expect(claim?.payload.ver).toBe(4);
+		expect(readSessionClaim({ node: { req: { headers: {} } } })).toBeNull();
+	});
+
+	it("matches a token to the current session version only", () => {
+		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
+		const payload = verifySessionToken(generateSessionToken(userId, 2));
+		if (!payload) throw new Error("token did not verify");
+
+		expect(isCurrentSession(payload, 2)).toBe(true);
+		expect(isCurrentSession(payload, 3)).toBe(false);
+		expect(isCurrentSession(payload, undefined)).toBe(false);
+		expect(isCurrentSession(payload, "2")).toBe(false);
+	});
+
+	it("renews only tokens older than the renewal age", () => {
+		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
+		const payload = verifySessionToken(generateSessionToken(userId, 0));
+		if (!payload) throw new Error("token did not verify");
+
+		expect(shouldRenewSession(payload, payload.iat + 1_000)).toBe(false);
+		expect(
+			shouldRenewSession(payload, payload.iat + SESSION_RENEW_AFTER_MS),
+		).toBe(true);
 	});
 
 	it("hashes and masks API keys without exposing the secret", () => {
@@ -146,5 +211,73 @@ describe("authentication utilities", () => {
 
 		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: `${secret}-rotated` }));
 		expect(loginAccountKey("user@example.com")).not.toBe(key);
+	});
+});
+
+describe("session revocation", () => {
+	beforeEach(() => {
+		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
+		executeQuery.mockReset();
+		executeMutation.mockReset();
+	});
+
+	function cookieEvent(token: string) {
+		return {
+			node: { req: { headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` } } },
+		};
+	}
+
+	it("accepts a session whose version matches the user's session_version", async () => {
+		executeQuery.mockResolvedValueOnce({
+			data: { users_by_pk: { session_version: 3 } },
+			error: null,
+		});
+
+		await expect(
+			resolveSessionUserId(cookieEvent(generateSessionToken(userId, 3))),
+		).resolves.toBe(userId);
+		expect(executeQuery).toHaveBeenCalledWith(expect.any(String), { userId });
+	});
+
+	it("rejects a revoked session, a deleted user, and a failed lookup", async () => {
+		const token = generateSessionToken(userId, 3);
+
+		executeQuery.mockResolvedValueOnce({
+			data: { users_by_pk: { session_version: 4 } },
+			error: null,
+		});
+		await expect(resolveSessionUserId(cookieEvent(token))).resolves.toBeNull();
+
+		executeQuery.mockResolvedValueOnce({
+			data: { users_by_pk: null },
+			error: null,
+		});
+		await expect(resolveSessionUserId(cookieEvent(token))).resolves.toBeNull();
+
+		executeQuery.mockResolvedValueOnce({ data: null, error: new Error("down") });
+		await expect(resolveSessionUserId(cookieEvent(token))).resolves.toBeNull();
+	});
+
+	it("does not query the database without a validly signed token", async () => {
+		await expect(
+			resolveSessionUserId(cookieEvent("forged.token-value-123")),
+		).resolves.toBeNull();
+		expect(executeQuery).not.toHaveBeenCalled();
+	});
+
+	it("bumps session_version only for the version the token carries", async () => {
+		executeMutation.mockResolvedValueOnce({
+			data: { update_users: { affected_rows: 1 } },
+			error: null,
+		});
+
+		await expect(revokeUserSessions(userId, 3)).resolves.toBe(true);
+		const [query, variables] = executeMutation.mock.calls[0] as [string, unknown];
+		expect(query).toContain("_inc: { session_version: 1 }");
+		expect(query).toContain("session_version: { _eq: $version }");
+		expect(variables).toEqual({ userId, version: 3 });
+
+		executeMutation.mockResolvedValueOnce({ data: null, error: new Error("down") });
+		await expect(revokeUserSessions(userId, 3)).resolves.toBe(false);
 	});
 });
