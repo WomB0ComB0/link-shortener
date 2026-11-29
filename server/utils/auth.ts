@@ -43,6 +43,11 @@ import {
 import { bearerToken } from "./bearer-token";
 import { executeMutation, executeQuery } from "./graphql";
 import { hashApiKey } from "./helpers";
+import {
+	isMissingColumnError,
+	reportMissingColumn,
+	withOptionalColumn,
+} from "./schema-compat";
 
 const SESSION_COOKIE_BASE_NAME = "links_session";
 /** Lifetime of a session token; active sessions are renewed (see `shouldRenewSession`). */
@@ -71,6 +76,15 @@ const GET_USER_SESSION_VERSION = `
   query GetUserSessionVersion($userId: uuid!) {
     users_by_pk(id: $userId) {
       session_version
+    }
+  }
+`;
+
+// Before migration 006 there is no session_version: an existing user is at version 0
+const GET_USER_EXISTS = `
+  query GetUserExists($userId: uuid!) {
+    users_by_pk(id: $userId) {
+      id
     }
   }
 `;
@@ -345,9 +359,24 @@ export async function resolveSession(
 	const claim = readSessionClaim(event);
 	if (!claim) return null;
 
-	const { data, error } = await executeQuery<{
+	const variables = { userId: claim.payload.userId };
+	const { data, error } = await withOptionalColumn<{
 		users_by_pk: { session_version: number } | null;
-	}>(GET_USER_SESSION_VERSION, { userId: claim.payload.userId });
+	}>(
+		"users.session_version",
+		() => executeQuery(GET_USER_SESSION_VERSION, variables),
+		async () => {
+			const legacy = await executeQuery<{
+				users_by_pk: { id: string } | null;
+			}>(GET_USER_EXISTS, variables);
+			return {
+				data: legacy.data && {
+					users_by_pk: legacy.data.users_by_pk ? { session_version: 0 } : null,
+				},
+				error: legacy.error,
+			};
+		},
+	);
 
 	if (error) {
 		console.error("Session lookup failed:", error);
@@ -378,6 +407,10 @@ export async function revokeUserSessions(
 		userId,
 		version: sessionVersion,
 	});
+	if (isMissingColumnError(error, "users.session_version")) {
+		reportMissingColumn("users.session_version");
+		return false;
+	}
 	if (error) {
 		console.error("Session revocation failed:", error);
 		return false;

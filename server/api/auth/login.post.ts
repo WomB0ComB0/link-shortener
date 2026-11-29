@@ -40,10 +40,28 @@ import {
 } from "../../utils/auth";
 import { executeQuery } from "../../utils/graphql";
 import { rateLimitExceeded } from "../../utils/rate-limit-response";
+import { withOptionalColumn, withoutLines } from "../../utils/schema-compat";
 
 // Constant dummy scrypt hash used when an email does not exist so response timing matches
 const DUMMY_PASSWORD_HASH =
 	"scrypt$000102030405060708090a0b0c0d0e0f$" + "0".repeat(128);
+
+// Before migration 006 there is no session_version; tokens then carry version 0
+const LEGACY_LOGIN_QUERY = withoutLines(GET_USER_BY_EMAIL_WITH_PASSWORD, [
+	"session_version",
+]);
+
+interface LoginUserRows {
+	users: Array<{
+		id: string;
+		email: string;
+		display_name: string | null;
+		photo_url: string | null;
+		password_hash: string;
+		session_version?: number;
+		created_at: string;
+	}>;
+}
 
 export default defineEventHandler(async (event) => {
 	const body = await readBody(event);
@@ -73,17 +91,17 @@ export default defineEventHandler(async (event) => {
 
 	try {
 		// Get user by email with password hash
-		const { data, error: queryError } = await executeQuery<{
-			users: Array<{
-				id: string;
-				email: string;
-				display_name: string | null;
-				photo_url: string | null;
-				password_hash: string;
-				session_version: number;
-				created_at: string;
-			}>;
-		}>(GET_USER_BY_EMAIL_WITH_PASSWORD, { email: normalizedEmail });
+		const { data, error: queryError } = await withOptionalColumn(
+			"users.session_version",
+			() =>
+				executeQuery<LoginUserRows>(GET_USER_BY_EMAIL_WITH_PASSWORD, {
+					email: normalizedEmail,
+				}),
+			() =>
+				executeQuery<LoginUserRows>(LEGACY_LOGIN_QUERY, {
+					email: normalizedEmail,
+				}),
+		);
 
 		if (queryError) {
 			console.error("GraphQL query error:", queryError);
@@ -120,7 +138,7 @@ export default defineEventHandler(async (event) => {
 		await reservation.release();
 
 		// The token travels only in the HttpOnly cookie, bound to the session version
-		const token = generateSessionToken(user.id, user.session_version);
+		const token = generateSessionToken(user.id, user.session_version ?? 0);
 		setSessionCookie(event, token);
 
 		// Return type-safe response

@@ -27,6 +27,7 @@ import {
 	verifySessionToken,
 } from "./auth";
 import { generateApiKey, hashApiKey, maskApiKey } from "./helpers";
+import { resetSchemaCompat } from "./schema-compat";
 
 const userId = "550e8400-e29b-41d4-a716-446655440000";
 const secret = "test-session-secret";
@@ -240,6 +241,59 @@ describe("session revocation", () => {
 		vi.stubGlobal("useRuntimeConfig", () => ({ JWT_SECRET: secret }));
 		executeQuery.mockReset();
 		executeMutation.mockReset();
+		resetSchemaCompat();
+	});
+
+	it("accepts version-0 sessions of existing users before migration 006", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			executeQuery
+				.mockResolvedValueOnce({
+					data: null,
+					error: new Error(
+						"[GraphQL] field 'session_version' not found in type: 'users'",
+					),
+				})
+				.mockResolvedValueOnce({
+					data: { users_by_pk: { id: userId } },
+					error: null,
+				});
+			await expect(
+				resolveSessionUserId(cookieEvent(generateSessionToken(userId, 0))),
+			).resolves.toBe(userId);
+
+			// Known missing now: one lookup without the column per request
+			executeQuery.mockResolvedValueOnce({
+				data: { users_by_pk: { id: userId } },
+				error: null,
+			});
+			await expect(
+				resolveSessionUserId(cookieEvent(generateSessionToken(userId, 1))),
+			).resolves.toBeNull();
+			executeQuery.mockResolvedValueOnce({
+				data: { users_by_pk: null },
+				error: null,
+			});
+			await expect(
+				resolveSessionUserId(cookieEvent(generateSessionToken(userId, 0))),
+			).resolves.toBeNull();
+			expect(executeQuery).toHaveBeenCalledTimes(4);
+
+			// Logout cannot revoke without the column, and says so
+			executeMutation.mockResolvedValueOnce({
+				data: null,
+				error: new Error(
+					"[GraphQL] field 'session_version' not found in type: 'users_bool_exp'",
+				),
+			});
+			await expect(revokeUserSessions(userId, 0)).resolves.toBe(false);
+			expect(logged).toHaveBeenCalledTimes(1);
+			expect(String(logged.mock.calls[0]?.[0])).toContain(
+				"migrations/006_add_session_version.sql",
+			);
+		} finally {
+			logged.mockRestore();
+		}
 	});
 
 	function cookieEvent(token: string) {

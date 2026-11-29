@@ -21,6 +21,7 @@ vi.mock("../../utils/auth", async (importOriginal) => {
 	return { ...auth, isCurrentSession: actual.isCurrentSession };
 });
 
+import { resetSchemaCompat } from "../../utils/schema-compat";
 import meHandler from "./me.get";
 
 const USER_ID = "550e8400-e29b-41d4-a716-446655440000";
@@ -53,6 +54,7 @@ function userRow(sessionVersion: number) {
 describe("current-user endpoint", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		resetSchemaCompat();
 		auth.shouldRenewSession.mockReturnValue(false);
 	});
 
@@ -127,5 +129,41 @@ describe("current-user endpoint", () => {
 			statusCode: 500,
 		});
 		expect(auth.clearSessionCookie).not.toHaveBeenCalled();
+	});
+
+	it("treats every user as session version 0 before migration 006", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			const { session_version: _dropped, ...legacyUser } =
+				userRow(0).data.users[0]!;
+			const missingColumn = {
+				data: null,
+				error: new Error(
+					"[GraphQL] field 'session_version' not found in type: 'users'",
+				),
+			};
+
+			auth.readSessionClaim.mockReturnValueOnce(claim(0));
+			executeQuery
+				.mockResolvedValueOnce(missingColumn)
+				.mockResolvedValueOnce({ data: { users: [legacyUser] }, error: null });
+			await expect(meHandler({} as never)).resolves.toMatchObject({
+				id: USER_ID,
+			});
+			const legacyQuery = executeQuery.mock.calls[1]?.[0] as string;
+			expect(legacyQuery).not.toContain("session_version");
+
+			// A token from a later version is still refused
+			auth.readSessionClaim.mockReturnValueOnce(claim(1));
+			executeQuery.mockResolvedValueOnce({
+				data: { users: [legacyUser] },
+				error: null,
+			});
+			await expect(meHandler({} as never)).rejects.toMatchObject({
+				statusCode: 401,
+			});
+		} finally {
+			logged.mockRestore();
+		}
 	});
 });

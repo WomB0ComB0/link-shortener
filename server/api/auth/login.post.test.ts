@@ -40,6 +40,7 @@ vi.mock("../../../lib/api-guard", () => ({
 }));
 vi.mock("../../../lib/get-ip", () => ({ getClientIP }));
 
+import { resetSchemaCompat } from "../../utils/schema-compat";
 import loginHandler from "./login.post";
 
 const USER_ROW = {
@@ -68,6 +69,7 @@ function credentials(email = "user@example.com") {
 describe("login endpoint", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		resetSchemaCompat();
 		getClientIP.mockReturnValue("203.0.113.40");
 		loginAccountKey.mockImplementation((email: string) => `acct:${email}`);
 		release.mockResolvedValue(undefined);
@@ -168,5 +170,43 @@ describe("login endpoint", () => {
 		expect(executeQuery).toHaveBeenLastCalledWith(expect.any(String), {
 			email: "user@example.com",
 		});
+	});
+
+	it("still signs in before migration 006, with session version 0", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			credentials();
+			executeQuery
+				.mockResolvedValueOnce({
+					data: null,
+					error: new Error(
+						"[GraphQL] field 'session_version' not found in type: 'users'",
+					),
+				})
+				.mockResolvedValueOnce({
+					data: { users: [{ ...USER_ROW, session_version: undefined }] },
+					error: null,
+				});
+			verifyPassword.mockResolvedValueOnce(true);
+			generateSessionToken.mockReturnValueOnce("signed-session-token-456");
+
+			await expect(loginHandler({} as never)).resolves.toMatchObject({
+				user: { email: "user@example.com" },
+			});
+
+			const [[current], [legacy]] = executeQuery.mock.calls as [
+				[string],
+				[string],
+			];
+			expect(current).toContain("session_version");
+			expect(legacy).not.toContain("session_version");
+			expect(generateSessionToken).toHaveBeenCalledWith(USER_ROW.id, 0);
+			expect(release).toHaveBeenCalledTimes(1);
+			expect(String(logged.mock.calls.at(-1)?.[0])).toContain(
+				"migrations/006_add_session_version.sql",
+			);
+		} finally {
+			logged.mockRestore();
+		}
 	});
 });

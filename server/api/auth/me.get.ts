@@ -36,6 +36,21 @@ import {
 	shouldRenewSession,
 } from "../../utils/auth";
 import { executeQuery } from "../../utils/graphql";
+import { withOptionalColumn, withoutLines } from "../../utils/schema-compat";
+
+// Before migration 006 there is no session_version; every user is then at version 0
+const LEGACY_USER_QUERY = withoutLines(GET_USER_BY_ID, ["session_version"]);
+
+interface UserRows {
+	users: Array<{
+		id: string;
+		email: string;
+		display_name: string | null;
+		photo_url: string | null;
+		session_version?: number;
+		created_at: string;
+	}>;
+}
 
 function unauthorized() {
 	return createError({
@@ -52,18 +67,12 @@ export default defineEventHandler(async (event) => {
 		}
 
 		// One lookup serves the profile and the revocation check
-		const { data, error: queryError } = await executeQuery<{
-			users: Array<{
-				id: string;
-				email: string;
-				display_name: string | null;
-				photo_url: string | null;
-				session_version: number;
-				created_at: string;
-			}>;
-		}>(GET_USER_BY_ID, {
-			userId: claim.payload.userId,
-		});
+		const variables = { userId: claim.payload.userId };
+		const { data, error: queryError } = await withOptionalColumn(
+			"users.session_version",
+			() => executeQuery<UserRows>(GET_USER_BY_ID, variables),
+			() => executeQuery<UserRows>(LEGACY_USER_QUERY, variables),
+		);
 
 		if (queryError) {
 			console.error("GraphQL query error:", queryError);
@@ -73,7 +82,10 @@ export default defineEventHandler(async (event) => {
 			});
 		}
 
-		const user = data?.users?.[0];
+		const found = data?.users?.[0];
+		const user = found
+			? { ...found, session_version: found.session_version ?? 0 }
+			: undefined;
 		if (!user || !isCurrentSession(claim.payload, user.session_version)) {
 			// Deleted user or revoked session: drop the dead cookie as well
 			clearSessionCookie(event);
