@@ -20,8 +20,15 @@
  * Runs one parallel Redis round trip per API request:
  * - Pipelined read of `bans:ip`, `bans:slow`, and active `bans:cidr` ranges
  * - Concurrent distributed rate-limit check (Token Bucket for bursty reads,
- *   Sliding Window for strict/expensive/auth routes), keyed by authenticated
- *   identity (`user:<id>` or `apikey:<hash>`) or normalized client IP.
+ *   Sliding Window for strict/expensive/auth routes). Every request is charged to
+ *   its normalized client-IP bucket; policies with `identityBucket` also charge a
+ *   per-identity bucket (`user:<id>` or `apikey:<hash>`) and the stricter result wins.
+ *   `auth`, `verify`, and slow mode are keyed by client IP only. On Redis every bucket
+ *   is charged in the same round trip, so a request one bucket denies still spends the
+ *   others; the local fallback checks the IP bucket first.
+ * - Credential budget (`credential` policy), keyed by client IP: master-password
+ *   attempts reserve a token before verification (refunded on success), and API-key
+ *   failures use a non-consuming pre-check plus a per-failure counter.
  *
  * Resilient failure handling:
  * - Raced against a strict 300ms time budget with a circuit breaker
@@ -95,9 +102,12 @@ export type GuardVerdict =
 			readonly fallback?: boolean;
 	  };
 
+/** Route-level policies returned by `classifyRequest`. */
+export type RouteLimiterKind = Exclude<LimiterKind, "slow" | "credential">;
+
 export interface GuardPolicy {
 	readonly checkBans: boolean;
-	readonly limiter: Exclude<LimiterKind, "slow">;
+	readonly limiter: RouteLimiterKind;
 }
 
 export interface GuardRequest {
@@ -106,7 +116,8 @@ export interface GuardRequest {
 	readonly clientIp: string;
 	/**
 	 * Optional identity-scoped rate-limit key (e.g. `user:<id>` or `apikey:<sha256-prefix>`).
-	 * NEVER pass a raw bearer token or raw API key.
+	 * Adds a per-identity bucket on policies with `identityBucket`; the client-IP bucket
+	 * is always charged as well. NEVER pass a raw bearer token or raw API key.
 	 */
 	readonly identityKey?: string;
 }
@@ -133,9 +144,37 @@ export interface ApiGuardOptions {
 	readonly enableLocalFallback?: boolean;
 }
 
+/** One credential attempt charged up front by `reserveCredentialAttempt`. */
+export interface CredentialReservation {
+	/** `limit` when the budget was already spent; nothing was charged then. */
+	readonly verdict: GuardVerdict;
+	/**
+	 * Give the attempt back once the credential checks out. Safe to call more than
+	 * once and never throws; a no-op when nothing was charged.
+	 */
+	release(): Promise<void>;
+}
+
 export interface ApiGuard {
 	/** Never throws: on any internal failure falls back safely. */
 	check(request: GuardRequest): Promise<GuardVerdict>;
+	/**
+	 * Non-consuming check of the failed-credential budget for `clientIp`.
+	 * Returns `limit` once the budget is used up, so callers can refuse before
+	 * verifying anything. Never throws.
+	 */
+	checkCredentialLockout(clientIp: string): Promise<GuardVerdict>;
+	/**
+	 * Record one failed credential attempt for `clientIp`.
+	 * Returns `limit` when the attempt exceeds the budget. Never throws.
+	 */
+	recordCredentialFailure(clientIp: string): Promise<GuardVerdict>;
+	/**
+	 * Charge one credential attempt for `clientIp` before verifying it (atomic on the
+	 * shared store), so parallel attempts can never exceed the budget. Release the
+	 * reservation when the credential is valid. Never throws.
+	 */
+	reserveCredentialAttempt(clientIp: string): Promise<CredentialReservation>;
 }
 
 export class GuardTimeoutError extends Error {
@@ -172,7 +211,9 @@ const API_RESERVED_FIRST_SEGMENTS = new Set([
  *
  * - Non-API routes, CORS preflights (`OPTIONS`), `/api/health`, and `/api/og` are unguarded.
  * - `/api/admin/*` skips ban/slow lists (prevents operator lockout) and uses `auth`.
- * - `/api/auth/*` uses `auth` (5 req / 10s, strict sliding window).
+ * - `/api/auth/*` uses `auth` (5 req / 10s, strict sliding window, keyed by client IP),
+ *   except the session read (`GET /api/auth/me`) and `POST /api/auth/logout`, which use
+ *   `api` so signed-in users on a shared IP do not compete with login/register attempts.
  * - `/api/links/create` and `PATCH /api/links/update` use `create` (10 req / 60s, runs 9-stage verifier).
  * - `/api/security/verify` uses `verify` (15 req / 60s, runs 9-stage OSINT verifier).
  * - `/api/links/analytics` uses `ai` (20 req / 24h).
@@ -193,7 +234,14 @@ export function classifyRequest(
 		return { checkBans: false, limiter: "auth" };
 	}
 	if (isUnder(pathname, "/api/auth")) {
-		return { checkBans: true, limiter: "auth" };
+		const isSessionRead =
+			pathname === "/api/auth/me" &&
+			(upperMethod === "GET" || upperMethod === "HEAD");
+		const isLogout = pathname === "/api/auth/logout" && upperMethod === "POST";
+		return {
+			checkBans: true,
+			limiter: isSessionRead || isLogout ? "api" : "auth",
+		};
 	}
 	if (
 		pathname === "/api/links/create" ||
@@ -249,12 +297,82 @@ interface Evaluation {
 	readonly error?: unknown;
 }
 
-function buildEffectiveKey(ip: string | null, identityKey?: string): string {
-	const trimmedIdentity = identityKey?.trim();
-	if (trimmedIdentity) {
-		return trimmedIdentity;
-	}
+type StoreOutcome<T> =
+	| { readonly ok: true; readonly value: T }
+	| {
+			readonly ok: false;
+			readonly storeTimeout?: boolean;
+			readonly storeError?: boolean;
+			readonly circuitOpened?: boolean;
+	  };
+
+const STORE_UNAVAILABLE: StoreOutcome<never> = { ok: false };
+
+/** Where a consumed credential attempt was counted, for a later refund. */
+interface CredentialCharge {
+	readonly store: "shared" | "local";
+	readonly key: string;
+	/** End of the fixed window the token was taken in. */
+	readonly reset: number;
+}
+
+interface CredentialOutcome {
+	readonly verdict: GuardVerdict;
+	readonly charge?: CredentialCharge;
+}
+
+/** Client-IP bucket key (IPv6 collapsed to its /64); charged on every guarded request. */
+function clientBucketKey(ip: string | null): string {
 	return ip ? rateLimitKey(ip) : UNKNOWN_CLIENT_KEY;
+}
+
+/**
+ * Buckets charged for `kind`: always the client-IP bucket, plus the identity bucket
+ * when the policy opts in. An identity can add a limit but never replace the IP one.
+ */
+function bucketKeys(
+	kind: LimiterKind,
+	ip: string | null,
+	identityKey: string | undefined,
+): readonly [string, ...string[]] {
+	const ipKey = clientBucketKey(ip);
+	const identity = RATE_LIMITS[kind].identityBucket
+		? identityKey?.trim()
+		: undefined;
+	return identity && identity !== ipKey ? [ipKey, identity] : [ipKey];
+}
+
+/**
+ * Most restrictive of several bucket results: any denial beats an allowance
+ * (latest reset among denials), otherwise the fewest remaining tokens.
+ */
+function strictest<T extends RateLimitResult>(
+	results: readonly [T, ...T[]],
+): T {
+	const [first, ...rest] = results;
+	return rest.reduce((worst, next) => {
+		if (worst.success !== next.success) return next.success ? worst : next;
+		if (!next.success) return next.reset > worst.reset ? next : worst;
+		return next.remaining < worst.remaining ? next : worst;
+	}, first);
+}
+
+function toAllowVerdict(
+	result: RateLimitResult,
+	policy: LimiterKind,
+	fallback = false,
+): GuardVerdict {
+	return {
+		kind: "allow",
+		rateLimit: {
+			limit: result.limit,
+			remaining: result.remaining,
+			reset: result.reset,
+			windowSeconds: RATE_LIMITS[policy].windowSeconds,
+			policy,
+			...(fallback ? { fallback: true } : {}),
+		},
+	};
 }
 
 async function evaluate(
@@ -264,19 +382,28 @@ async function evaluate(
 	identityKey: string | undefined,
 	now: number,
 ): Promise<Evaluation> {
-	const key = buildEffectiveKey(ip, identityKey);
+	const ipKey = clientBucketKey(ip);
 	const banIp = policy.checkBans ? ip : null;
-	const policyCfg = RATE_LIMITS[policy.limiter];
+	const limiter = limiters[policy.limiter];
 
-	// Run pipelined ban lookup and distributed rate-limit check concurrently (1 RTT)
-	const [banRead, limitRead] = await Promise.allSettled([
-		banIp
-			? attempt(() => bans.lookup(banIp, now, MAX_ACTIVE_CIDRS))
-			: Promise.resolve(NOT_LISTED),
-		attempt(() => limiters[policy.limiter].limit(key)),
+	// Run pipelined ban lookup and every bucket check concurrently (1 RTT). Each bucket
+	// is charged even when another one denies the request.
+	const [[banRead], limitReads] = await Promise.all([
+		Promise.allSettled([
+			banIp
+				? attempt(() => bans.lookup(banIp, now, MAX_ACTIVE_CIDRS))
+				: Promise.resolve(NOT_LISTED),
+		]),
+		Promise.allSettled(
+			bucketKeys(policy.limiter, ip, identityKey).map((key) =>
+				attempt(() => limiter.limit(key)),
+			),
+		),
 	]);
 
-	const rejected = [banRead, limitRead].find((r) => r.status === "rejected");
+	const rejected = [banRead, ...limitReads].find(
+		(r) => r.status === "rejected",
+	);
 	const failure = rejected
 		? { failed: true, error: rejected.reason }
 		: { failed: false };
@@ -295,32 +422,28 @@ async function evaluate(
 		}
 	}
 
-	if (limitRead.status === "fulfilled" && !limitRead.value.success) {
+	const answered = limitReads.flatMap((r) =>
+		r.status === "fulfilled" ? [r.value] : [],
+	);
+	const [firstDenied, ...moreDenied] = answered.filter((r) => !r.success);
+	if (firstDenied) {
 		return {
-			verdict: toLimitVerdict(limitRead.value, policy.limiter),
+			verdict: toLimitVerdict(
+				strictest([firstDenied, ...moreDenied]),
+				policy.limiter,
+			),
 			...failure,
 		};
 	}
 
 	if (banIp && isActiveScore(slowScore, now)) {
 		try {
-			const slowed = await limiters.slow.limit(key);
+			// Slow mode is an IP-level sanction: key it by IP so no header can sidestep it
+			const slowed = await limiters.slow.limit(ipKey);
 			if (!slowed.success) {
 				return { verdict: toLimitVerdict(slowed, "slow"), ...failure };
 			}
-			return {
-				verdict: {
-					kind: "allow",
-					rateLimit: {
-						limit: slowed.limit,
-						remaining: slowed.remaining,
-						reset: slowed.reset,
-						windowSeconds: RATE_LIMITS.slow.windowSeconds,
-						policy: "slow",
-					},
-				},
-				...failure,
-			};
+			return { verdict: toAllowVerdict(slowed, "slow"), ...failure };
 		} catch (error) {
 			return {
 				verdict: ALLOW,
@@ -329,18 +452,18 @@ async function evaluate(
 		}
 	}
 
-	const rateLimit =
-		limitRead.status === "fulfilled"
-			? {
-					limit: limitRead.value.limit,
-					remaining: limitRead.value.remaining,
-					reset: limitRead.value.reset,
-					windowSeconds: policyCfg.windowSeconds,
-					policy: policy.limiter,
-				}
-			: undefined;
-
-	return { verdict: { kind: "allow", rateLimit }, ...failure };
+	// Headers only when every bucket answered; otherwise `check` falls back locally
+	const [firstAnswered, ...moreAnswered] = answered;
+	if (!firstAnswered || answered.length !== limitReads.length) {
+		return { verdict: { kind: "allow" }, ...failure };
+	}
+	return {
+		verdict: toAllowVerdict(
+			strictest([firstAnswered, ...moreAnswered]),
+			policy.limiter,
+		),
+		...failure,
+	};
 }
 
 /**
@@ -377,28 +500,27 @@ export function createApiGuard({
 		at: number,
 	): GuardVerdict => {
 		if (!enableLocalFallback) return ALLOW;
-		const cfg = RATE_LIMITS[policy.limiter];
-		const key = `${policy.limiter}:${buildEffectiveKey(ip, identityKey)}`;
-		const local = localLimiter.consume(
-			key,
-			cfg.localFallbackLimit,
-			cfg.windowSeconds * 1000,
-			at,
-		);
-		if (!local.success) {
-			return toLimitVerdict(local, policy.limiter, true);
+		const kind = policy.limiter;
+		const cfg = RATE_LIMITS[kind];
+		const [ipKey, ...identityKeys] = bucketKeys(kind, ip, identityKey);
+		const consume = (key: string) =>
+			localLimiter.consume(
+				`${kind}:${key}`,
+				cfg.localFallbackLimit,
+				cfg.windowSeconds * 1000,
+				at,
+			);
+
+		// Client-IP bucket first, so here a request the IP bucket denies never charges the
+		// identity bucket (the Redis path charges all buckets in one round trip instead)
+		const ipResult = consume(ipKey);
+		if (!ipResult.success) {
+			return toLimitVerdict(ipResult, kind, true);
 		}
-		return {
-			kind: "allow",
-			rateLimit: {
-				limit: local.limit,
-				remaining: local.remaining,
-				reset: local.reset,
-				windowSeconds: cfg.windowSeconds,
-				policy: policy.limiter,
-				fallback: true,
-			},
-		};
+		const local = strictest([ipResult, ...identityKeys.map(consume)]);
+		return local.success
+			? toAllowVerdict(local, kind, true)
+			: toLimitVerdict(local, kind, true);
 	};
 
 	const trip = (error: unknown, at: number): boolean => {
@@ -576,7 +698,181 @@ export function createApiGuard({
 		}
 	};
 
-	return { check };
+	/**
+	 * Run one call against the shared store under the same time budget and circuit
+	 * breaker as `check`. Never rejects: resolves `ok: false` when the store is
+	 * missing, circuit-open, slow, or failing so the caller can use the local fallback.
+	 */
+	const runOnStore = async <T>(
+		call: (backend: GuardBackend) => Promise<T>,
+		at: number,
+	): Promise<StoreOutcome<T>> => {
+		if (at < skipUntil) return STORE_UNAVAILABLE;
+		let backend: GuardBackend | null;
+		try {
+			backend = getBackend();
+		} catch (error) {
+			console.error("API guard could not resolve its store", error);
+			return { ok: false, storeError: true };
+		}
+		if (!backend) return STORE_UNAVAILABLE;
+
+		const store = backend;
+		const lookup = attempt(() => call(store));
+		// Prevent unhandled rejection if deadline wins the race
+		lookup.catch(() => undefined);
+
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
+			timer = setTimeout(() => resolve(TIMED_OUT), budgetMs);
+		});
+
+		try {
+			const outcome = await Promise.race([lookup, deadline]);
+			if (outcome === TIMED_OUT) {
+				return {
+					ok: false,
+					storeTimeout: true,
+					circuitOpened: trip(new GuardTimeoutError(budgetMs), at),
+				};
+			}
+			consecutiveFailures = 0;
+			return { ok: true, value: outcome as T };
+		} catch (error) {
+			return { ok: false, storeError: true, circuitOpened: trip(error, at) };
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
+	const credentialWindowMs = RATE_LIMITS.credential.windowSeconds * 1000;
+
+	/**
+	 * Credential budget for one client IP (`credential` policy).
+	 * `peek` reads without consuming; `consume` charges one attempt and reports
+	 * where it was charged so a reservation can refund the same bucket.
+	 */
+	const evaluateCredential = async (
+		clientIp: string,
+		mode: "peek" | "consume",
+	): Promise<CredentialOutcome> => {
+		const startedAt = now();
+		const perfStart = performance.now();
+
+		try {
+			const ip = normalizeIp(clientIp);
+			if (ip && isLoopbackIp(ip)) return { verdict: ALLOW };
+			const key = clientBucketKey(ip);
+			const localKey = `credential:${key}`;
+			const cfg = RATE_LIMITS.credential;
+
+			const stored = await runOnStore(
+				async ({ limiters }): Promise<RateLimitResult> => {
+					if (mode === "consume") return limiters.credential.limit(key);
+					const snapshot = await limiters.credential.getRemaining(key);
+					return { ...snapshot, success: snapshot.remaining > 0 };
+				},
+				startedAt,
+			);
+
+			const localResult = (): RateLimitResult | null => {
+				if (!enableLocalFallback) return null;
+				return mode === "consume"
+					? localLimiter.consume(
+							localKey,
+							cfg.localFallbackLimit,
+							credentialWindowMs,
+							startedAt,
+						)
+					: localLimiter.peek(
+							localKey,
+							cfg.localFallbackLimit,
+							credentialWindowMs,
+							startedAt,
+						);
+			};
+
+			// Explicit `=== false` keeps the union narrowing valid under non-strict tsconfigs
+			const fallback = stored.ok === false;
+			const result = stored.ok === true ? stored.value : localResult();
+			const verdict = !result
+				? ALLOW
+				: result.success
+					? toAllowVerdict(result, "credential", fallback)
+					: toLimitVerdict(result, "credential", fallback);
+			// A denied attempt is never charged, by Upstash or by the local limiter
+			const charge: CredentialCharge | undefined =
+				mode === "consume" && result?.success
+					? fallback
+						? { store: "local", key: localKey, reset: result.reset }
+						: { store: "shared", key, reset: result.reset }
+					: undefined;
+
+			emitEvent({
+				policy: "credential",
+				verdict: verdict.kind,
+				durationMs: performance.now() - perfStart,
+				...(stored.ok === false
+					? {
+							storeTimeout: stored.storeTimeout,
+							storeError: stored.storeError,
+							circuitOpened: stored.circuitOpened,
+							usedLocalFallback: enableLocalFallback,
+						}
+					: {}),
+			});
+			return { verdict, ...(charge ? { charge } : {}) };
+		} catch (error) {
+			console.error("API guard could not evaluate credential attempt", error);
+			return { verdict: ALLOW };
+		}
+	};
+
+	/** Refund one reserved credential attempt to the bucket that was charged. */
+	const refundCredential = async (charge: CredentialCharge): Promise<void> => {
+		const at = now();
+		// Only well inside the fixed window that took the token (the store picks its own
+		// window at call time), so a refund never lands in a newer window and adds budget
+		if (at + budgetMs >= charge.reset) return;
+		try {
+			if (charge.store === "local") {
+				localLimiter.refund(charge.key, credentialWindowMs, at);
+				return;
+			}
+			// If the store is unavailable the attempt stays counted, which fails safe
+			await runOnStore(
+				({ limiters }) =>
+					limiters.credential.limit(charge.key, { rate: -1 }),
+				at,
+			);
+		} catch (error) {
+			console.error("API guard could not refund credential attempt", error);
+		}
+	};
+
+	const reserveCredentialAttempt = async (
+		clientIp: string,
+	): Promise<CredentialReservation> => {
+		const { verdict, charge } = await evaluateCredential(clientIp, "consume");
+		let pending = charge;
+		return {
+			verdict,
+			release: async () => {
+				const toRefund = pending;
+				pending = undefined;
+				if (toRefund) await refundCredential(toRefund);
+			},
+		};
+	};
+
+	return {
+		check,
+		checkCredentialLockout: async (clientIp) =>
+			(await evaluateCredential(clientIp, "peek")).verdict,
+		recordCredentialFailure: async (clientIp) =>
+			(await evaluateCredential(clientIp, "consume")).verdict,
+		reserveCredentialAttempt,
+	};
 }
 
 /**

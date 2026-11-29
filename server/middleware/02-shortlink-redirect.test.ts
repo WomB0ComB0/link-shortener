@@ -64,4 +64,29 @@ describe("single-hop shortlink redirect middleware", () => {
 		});
 		expect(handleShortLinkRedirect).toHaveBeenCalledWith(event, "aB92xK7");
 	});
+
+	it("answers 429 with Retry-After when the redirect bucket is spent", async () => {
+		check.mockResolvedValueOnce({
+			kind: "limit",
+			limit: 100,
+			remaining: 0,
+			reset: Date.now() + 30_000,
+			windowSeconds: 60,
+			policy: "redirect",
+		});
+		const event = {
+			path: "/aB92xK7",
+			node: { req: { method: "GET" }, res: { setHeader: vi.fn() } },
+		};
+
+		await expect(redirectMiddleware(event as never)).rejects.toMatchObject({
+			statusCode: 429,
+			data: { limit: 100, remaining: 0 },
+		});
+		expect(event.node.res.setHeader).toHaveBeenCalledWith(
+			"Retry-After",
+			expect.any(String),
+		);
+		expect(handleShortLinkRedirect).not.toHaveBeenCalled();
+	});
 });

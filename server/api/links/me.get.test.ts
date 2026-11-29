@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { executeQuery, getUserIdFromHeaders } = vi.hoisted(() => ({
 	executeQuery: vi.fn(),
@@ -11,24 +11,41 @@ vi.mock("h3", () => ({
 		Object.assign(new Error(String(input.message)), input),
 }));
 vi.mock("../../utils/graphql", () => ({ executeQuery }));
-vi.mock("../../utils/auth", () => ({
-	getUserIdFromHeaders,
-	resolveAuthenticatedUserId: getUserIdFromHeaders,
-}));
+// Only the session lookup is exposed: API keys are verified by the 04-auth middleware
+vi.mock("../../utils/auth", () => ({ getUserIdFromHeaders }));
 
 import myLinksHandler from "./me.get";
 
 describe("user links endpoint", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
 	it("requires authentication", async () => {
-		getUserIdFromHeaders.mockResolvedValueOnce(null);
+		getUserIdFromHeaders.mockReturnValueOnce(null);
 
 		await expect(myLinksHandler({} as never)).rejects.toMatchObject({
 			statusCode: 401,
 		});
 	});
 
+	it("uses the user that the auth middleware verified from an API key", async () => {
+		executeQuery.mockResolvedValueOnce({
+			data: { short_links: [] },
+			error: null,
+		});
+
+		await expect(
+			myLinksHandler({ context: { user: { id: "key-owner" } } } as never),
+		).resolves.toEqual([]);
+		expect(getUserIdFromHeaders).not.toHaveBeenCalled();
+		expect(executeQuery).toHaveBeenCalledWith(expect.any(String), {
+			userId: "key-owner",
+		});
+	});
+
 	it("maps links and click totals", async () => {
-		getUserIdFromHeaders.mockResolvedValueOnce("user-id");
+		getUserIdFromHeaders.mockReturnValueOnce("user-id");
 		executeQuery.mockResolvedValueOnce({
 			data: {
 				short_links: [
@@ -62,7 +79,7 @@ describe("user links endpoint", () => {
 	});
 
 	it("surfaces database failures", async () => {
-		getUserIdFromHeaders.mockResolvedValueOnce("user-id");
+		getUserIdFromHeaders.mockReturnValueOnce("user-id");
 		executeQuery.mockResolvedValueOnce({ data: null, error: new Error("down") });
 
 		await expect(myLinksHandler({} as never)).rejects.toMatchObject({

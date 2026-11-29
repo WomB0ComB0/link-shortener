@@ -31,7 +31,7 @@ vi.mock("h3", () => ({
 		Object.assign(new Error(String(input.message)), input),
 }));
 
-import rateLimitMiddleware from "./rate-limit";
+import rateLimitMiddleware from "./03-rate-limit";
 
 describe("rate-limit middleware", () => {
 	it("skips non-API routes", async () => {
@@ -87,7 +87,7 @@ describe("rate-limit middleware", () => {
 		expect(setHeader).toHaveBeenCalledWith("Retry-After", expect.any(String));
 	});
 
-	it("hashes sk_ API keys into identityKey without leaking raw tokens and sets headers on allow", async () => {
+	it("passes the client IP with a hashed sk_ identity hint (no raw token) and sets headers on allow", async () => {
 		getClientIP.mockReturnValue("203.0.113.3");
 		getHeader.mockReturnValue("Bearer sk_live_super_secret_token_123456");
 		getUserIdFromHeaders.mockReturnValue(null);
@@ -118,10 +118,31 @@ describe("rate-limit middleware", () => {
 			}),
 		);
 		expect(check.mock.calls.at(-1)?.[0]?.identityKey).not.toContain("sk_live_");
+		// Runs before 04-auth: the key is unverified, so it must never replace the IP
+		expect(check.mock.calls.at(-1)?.[0]?.clientIp).toBe("203.0.113.3");
 		expect(setHeader).toHaveBeenCalledWith("RateLimit-Limit", "30");
 		expect(setHeader).toHaveBeenCalledWith("RateLimit-Remaining", "29");
 		expect(setHeader).toHaveBeenCalledWith("RateLimit-Policy", "30;w=60");
 		expect(setHeader).toHaveBeenCalledWith("X-RateLimit-Limit", "30");
 		expect(setHeader).toHaveBeenCalledWith("X-RateLimit-Remaining", "29");
+	});
+
+	it("does not read event.context.user (auth runs after rate limiting)", async () => {
+		getClientIP.mockReturnValue("203.0.113.4");
+		getHeader.mockReturnValue(undefined);
+		getUserIdFromHeaders.mockReturnValue(null);
+		check.mockResolvedValueOnce({ kind: "allow" });
+		const event = {
+			path: "/api/links/create",
+			context: { user: { id: "context-user" } },
+			node: { req: { method: "POST" }, res: { setHeader: vi.fn() } },
+		};
+
+		await expect(rateLimitMiddleware(event as never)).resolves.toBeUndefined();
+		expect(check.mock.calls.at(-1)?.[0]).toEqual({
+			method: "POST",
+			pathname: "/api/links/create",
+			clientIp: "203.0.113.4",
+		});
 	});
 });

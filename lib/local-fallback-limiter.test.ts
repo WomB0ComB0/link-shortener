@@ -34,6 +34,74 @@ describe("LocalSlidingWindowLimiter (bounded weighted sliding-window counter)", 
 		);
 	});
 
+	it("peeks without consuming and agrees with consume on the next decision", () => {
+		const limiter = new LocalSlidingWindowLimiter(100);
+		const windowMs = 60_000;
+
+		expect(limiter.peek("credential:ip", 2, windowMs, 1000)).toMatchObject({
+			success: true,
+			remaining: 2,
+		});
+		expect(limiter.size).toBe(0);
+
+		limiter.consume("credential:ip", 2, windowMs, 1000);
+		expect(limiter.peek("credential:ip", 2, windowMs, 1000)).toMatchObject({
+			success: true,
+			remaining: 1,
+		});
+		limiter.consume("credential:ip", 2, windowMs, 1000);
+
+		const peeked = limiter.peek("credential:ip", 2, windowMs, 1000);
+		expect(peeked).toMatchObject({ success: false, remaining: 0 });
+		expect(limiter.peek("credential:ip", 2, windowMs, 1000)).toEqual(peeked);
+		expect(limiter.consume("credential:ip", 2, windowMs, 1000).success).toBe(
+			false,
+		);
+	});
+
+	it("reports the exact time a retry fits when it denies", () => {
+		const limiter = new LocalSlidingWindowLimiter(100);
+		const windowMs = 10_000;
+		for (let i = 0; i < 4; i++) limiter.consume("ip", 4, windowMs, 19_000);
+
+		// Full current window: the retry fits once 1/4 of the next window has passed
+		// (4 * 0.75 + 1 <= 4), i.e. after the fixed window's end at 20_000
+		const denied = limiter.consume("ip", 4, windowMs, 19_500);
+		expect(denied).toMatchObject({ success: false, reset: 22_500 });
+		expect(limiter.peek("ip", 4, windowMs, 19_500).reset).toBe(22_500);
+		expect(limiter.consume("ip", 4, windowMs, 20_000).success).toBe(false);
+		expect(limiter.consume("ip", 4, windowMs, 22_499).success).toBe(false);
+		expect(limiter.consume("ip", 4, windowMs, 22_500).success).toBe(true);
+	});
+
+	it("refunds within the current window only and never below zero", () => {
+		const limiter = new LocalSlidingWindowLimiter(100);
+		const windowMs = 60_000;
+
+		limiter.consume("credential:ip", 2, windowMs, 1000);
+		limiter.consume("credential:ip", 2, windowMs, 1000);
+		expect(limiter.peek("credential:ip", 2, windowMs, 1000).success).toBe(false);
+
+		limiter.refund("credential:ip", windowMs, 2000);
+		expect(limiter.peek("credential:ip", 2, windowMs, 2000)).toMatchObject({
+			success: true,
+			remaining: 1,
+		});
+		limiter.refund("credential:ip", windowMs, 2000);
+		limiter.refund("credential:ip", windowMs, 2000);
+		expect(limiter.peek("credential:ip", 2, windowMs, 2000).remaining).toBe(2);
+
+		// A token from the previous window stays counted
+		limiter.consume("credential:ip", 2, windowMs, 59_000);
+		limiter.refund("credential:ip", windowMs, 61_000);
+		expect(limiter.peek("credential:ip", 2, windowMs, 61_000).remaining).toBe(1);
+
+		// Unknown keys are ignored without creating an entry
+		const size = limiter.size;
+		limiter.refund("unknown", windowMs, 2000);
+		expect(limiter.size).toBe(size);
+	});
+
 	it("enforces maxEntries LRU cardinality bound", () => {
 		const limiter = new LocalSlidingWindowLimiter(3);
 		limiter.consume("k1", 5, 60_000, 1000);

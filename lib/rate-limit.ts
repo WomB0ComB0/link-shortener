@@ -20,7 +20,11 @@
  * Algorithm selection per route class:
  * - Token Bucket (`Ratelimit.tokenBucket`) for burst-tolerant reads (`redirect`, `api`)
  * - Sliding Window (`Ratelimit.slidingWindow`) for strict / expensive / auth routes
- *   (`auth`, `create`, `verify`, `ai`, `slow`)
+ *   (`auth`, `create`, `verify`, `ai`, `slow`) and failed credential attempts (`credential`)
+ *
+ * Keying: every policy charges the client-IP bucket. Policies with `identityBucket`
+ * additionally charge a per-identity bucket (`user:<id>` / `apikey:<hash>`), so a
+ * caller-supplied identity can only add limits, never replace the IP bucket.
  *
  * Matches production tuning:
  * - `analytics: false` (prevents writing unbounded `ratelimit:*:events:*` keys)
@@ -38,7 +42,8 @@ export type LimiterKind =
 	| "verify"
 	| "redirect"
 	| "ai"
-	| "slow";
+	| "slow"
+	| "credential";
 
 export type LimiterAlgorithm = "sliding-window" | "token-bucket";
 export type LimiterFailureMode = "local-fallback" | "local-strict";
@@ -50,8 +55,25 @@ export interface RateLimitResult {
 	readonly reset: number;
 }
 
+/** Remaining budget read without consuming a token. */
+export type RateLimitSnapshot = Omit<RateLimitResult, "success">;
+
+export interface RateLimitOptions {
+	/**
+	 * Tokens to take (default 1). A negative rate gives tokens back without a limit
+	 * check; only sliding-window policies support it (used to refund `credential`).
+	 */
+	readonly rate?: number;
+}
+
 export interface RateLimiter {
-	limit(identifier: string): Promise<RateLimitResult>;
+	/** Consume `options.rate` tokens (default 1) for `identifier`. */
+	limit(
+		identifier: string,
+		options?: RateLimitOptions,
+	): Promise<RateLimitResult>;
+	/** Read the remaining budget for `identifier` without consuming a token. */
+	getRemaining(identifier: string): Promise<RateLimitSnapshot>;
 }
 
 export type Limiters = Record<LimiterKind, RateLimiter>;
@@ -67,6 +89,11 @@ export interface RateLimitPolicyConfig {
 	readonly failureMode: LimiterFailureMode;
 	/** Per-instance fallback cap when Redis is unavailable/circuit-open. */
 	readonly localFallbackLimit: number;
+	/**
+	 * When true, a request carrying an identity (`user:<id>` / `apikey:<hash>`) is charged
+	 * to a per-identity bucket in addition to (never instead of) its client-IP bucket.
+	 */
+	readonly identityBucket: boolean;
 }
 
 /** Policy & Redis key prefix for each route class. */
@@ -81,6 +108,7 @@ export const RATE_LIMITS = {
 		refillInterval: "30 s",
 		failureMode: "local-fallback",
 		localFallbackLimit: 30,
+		identityBucket: true,
 	},
 	auth: {
 		tokens: 5,
@@ -90,6 +118,7 @@ export const RATE_LIMITS = {
 		algorithm: "sliding-window",
 		failureMode: "local-strict",
 		localFallbackLimit: 3,
+		identityBucket: false,
 	},
 	create: {
 		tokens: 10,
@@ -99,6 +128,7 @@ export const RATE_LIMITS = {
 		algorithm: "sliding-window",
 		failureMode: "local-strict",
 		localFallbackLimit: 5,
+		identityBucket: true,
 	},
 	verify: {
 		tokens: 15,
@@ -108,6 +138,7 @@ export const RATE_LIMITS = {
 		algorithm: "sliding-window",
 		failureMode: "local-strict",
 		localFallbackLimit: 8,
+		identityBucket: false,
 	},
 	redirect: {
 		tokens: 100,
@@ -119,6 +150,7 @@ export const RATE_LIMITS = {
 		refillInterval: "30 s",
 		failureMode: "local-fallback",
 		localFallbackLimit: 100,
+		identityBucket: true,
 	},
 	ai: {
 		tokens: 20,
@@ -128,6 +160,7 @@ export const RATE_LIMITS = {
 		algorithm: "sliding-window",
 		failureMode: "local-fallback",
 		localFallbackLimit: 10,
+		identityBucket: true,
 	},
 	slow: {
 		tokens: 1,
@@ -137,6 +170,21 @@ export const RATE_LIMITS = {
 		algorithm: "sliding-window",
 		failureMode: "local-strict",
 		localFallbackLimit: 1,
+		identityBucket: false,
+	},
+	// Admin-credential and API-key attempts per client IP. A master-password attempt
+	// takes a token before it is verified (refunded on success); a wrong API key is
+	// recorded after its lookup. A 429's reset (end of the current fixed window) is
+	// when the next attempt is accepted at the latest, not when the full budget returns.
+	credential: {
+		tokens: 5,
+		window: "900 s",
+		windowSeconds: 900,
+		prefix: "ratelimit:credential",
+		algorithm: "sliding-window",
+		failureMode: "local-strict",
+		localFallbackLimit: 3,
+		identityBucket: false,
 	},
 } as const satisfies Record<LimiterKind, RateLimitPolicyConfig>;
 
@@ -173,6 +221,7 @@ export function getLimiters(redis: Redis): Limiters {
 		redirect: createLimiter(redis, "redirect"),
 		ai: createLimiter(redis, "ai"),
 		slow: createLimiter(redis, "slow"),
+		credential: createLimiter(redis, "credential"),
 	};
 	cache.set(redis, limiters);
 	return limiters;
