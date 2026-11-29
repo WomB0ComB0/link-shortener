@@ -137,6 +137,32 @@ describe("API guard & distributed rate limiter", () => {
 		});
 	});
 
+	it("classifies trailing-slash and repeated-slash spellings like the canonical path", () => {
+		const create = { checkBans: true, limiter: "create" };
+		expect(classifyRequest("POST", "/api/links/create/")).toEqual(create);
+		expect(classifyRequest("POST", "/api/links/create//")).toEqual(create);
+		expect(classifyRequest("POST", "/api/links//create")).toEqual(create);
+		expect(classifyRequest("POST", "/api/links/create/?x=1")).toEqual(create);
+		expect(classifyRequest("PATCH", "/api/links/update/")).toEqual(create);
+		expect(classifyRequest("GET", "/api/security/verify/")).toEqual({
+			checkBans: true,
+			limiter: "verify",
+		});
+		expect(classifyRequest("GET", "/api/auth/me/")).toEqual({
+			checkBans: true,
+			limiter: "api",
+		});
+		expect(classifyRequest("POST", "/api/auth/login/")).toEqual({
+			checkBans: true,
+			limiter: "auth",
+		});
+		// A short code with a trailing slash is still a redirect lookup
+		expect(classifyRequest("GET", "/api/aB92xK7/")).toEqual({
+			checkBans: true,
+			limiter: "redirect",
+		});
+	});
+
 	it("charges both the client-IP and identity buckets while preserving IP ban checks", async () => {
 		const backend = makeBackend();
 		const guard = createApiGuard({ getBackend: () => backend });

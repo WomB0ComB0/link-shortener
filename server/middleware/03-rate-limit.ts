@@ -24,6 +24,7 @@ import {
 } from "../../lib/api-guard";
 import { getClientIP } from "../../lib/get-ip";
 import { buildRateLimitHeaders } from "../../lib/rate-limit";
+import { normalizeRequestPath } from "../../lib/request-path";
 import { metrics } from "../observability/metrics";
 import { getUserIdFromHeaders } from "../utils/auth";
 import { rateLimitExceeded } from "../utils/rate-limit-response";
@@ -87,8 +88,7 @@ function resolveRateLimitIdentity(event: H3Event): string | undefined {
  * IETF `RateLimit-*` headers.
  */
 export default defineEventHandler(async (event) => {
-	const rawPath = event.path || "/";
-	const pathname = rawPath.split("?")[0] || "/";
+	const pathname = normalizeRequestPath(event.path);
 
 	// Skip non-API routes immediately
 	if (!pathname.startsWith("/api/")) {

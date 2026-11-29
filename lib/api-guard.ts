@@ -51,6 +51,7 @@ import {
 	type RateLimitResult,
 } from "./rate-limit";
 import { GUARD_BUDGET_MS, getGuardRedis } from "./redis-guard";
+import { normalizeRequestPath } from "./request-path";
 
 /** Cooldown duration (ms) once Redis failures reach threshold. */
 export const GUARD_COOLDOWN_MS = 30_000;
@@ -209,6 +210,9 @@ const API_RESERVED_FIRST_SEGMENTS = new Set([
 /**
  * Classify an incoming request into its guard policy, or `null` if unguarded.
  *
+ * The path is normalized first (query dropped, repeated and trailing slashes removed),
+ * because the router still dispatches `/api/links/create/` to the create handler.
+ *
  * - Non-API routes, CORS preflights (`OPTIONS`), `/api/health`, and `/api/og` are unguarded.
  * - `/api/admin/*` skips ban/slow lists (prevents operator lockout) and uses `auth`.
  * - `/api/auth/*` uses `auth` (5 req / 10s, strict sliding window, keyed by client IP),
@@ -224,7 +228,7 @@ export function classifyRequest(
 	method: string,
 	rawPathname: string,
 ): GuardPolicy | null {
-	const pathname = rawPathname.split("?")[0] || rawPathname;
+	const pathname = normalizeRequestPath(rawPathname);
 	if (!pathname.startsWith("/api/")) return null;
 	const upperMethod = method.toUpperCase();
 	if (upperMethod === "OPTIONS") return null;

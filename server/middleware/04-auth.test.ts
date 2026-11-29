@@ -114,6 +114,18 @@ describe("authentication middleware", () => {
 		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
 	});
 
+	it("protects trailing-slash spellings of protected routes", async () => {
+		for (const path of [
+			"/api/links/create/",
+			"/api/links/update//",
+			"/api/keys/create/",
+		]) {
+			await expect(
+				authMiddleware(protectedEvent({}, path) as never),
+			).rejects.toMatchObject({ statusCode: 401 });
+		}
+	});
+
 	it("accepts a valid session on protected link routes without touching the credential limiter", async () => {
 		getUserIdFromHeaders.mockReturnValue("user-id");
 		const event = protectedEvent({});

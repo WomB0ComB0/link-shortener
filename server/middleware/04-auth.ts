@@ -18,6 +18,7 @@ import type { H3Event } from "h3";
 import { createError, defineEventHandler, getHeader } from "h3";
 import { apiGuard } from "../../lib/api-guard";
 import { getClientIP } from "../../lib/get-ip";
+import { normalizeRequestPath } from "../../lib/request-path";
 import {
 	getUserIdFromHeaders,
 	verifyApiKeyFromHeaders,
@@ -148,7 +149,7 @@ const matchesAny = (path: string, routes: readonly string[]): boolean =>
  * is spent, further attempts get `429` without being verified.
  */
 export default defineEventHandler(async (event: H3Event) => {
-	const path = (event.path || "").split("?")[0] || "";
+	const path = normalizeRequestPath(event.path);
 
 	const isSessionOnly = matchesAny(path, SESSION_ONLY_ROUTES);
 	const isProtectedLink = matchesAny(path, PROTECTED_LINK_ROUTES);
