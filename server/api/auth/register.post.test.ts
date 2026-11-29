@@ -1,37 +1,53 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const {
-	executeMutation,
-	executeQuery,
-	generateSessionToken,
-	hashPassword,
-	readBody,
-	setSessionCookie,
-} = vi.hoisted(() => ({
-	executeMutation: vi.fn(),
-	executeQuery: vi.fn(),
-	generateSessionToken: vi.fn(),
-	hashPassword: vi.fn(),
-	readBody: vi.fn(),
-	setSessionCookie: vi.fn(),
-}));
+const { executeMutation, hashPassword, readBody, setResponseStatus } =
+	vi.hoisted(() => ({
+		executeMutation: vi.fn(),
+		hashPassword: vi.fn(),
+		readBody: vi.fn(),
+		setResponseStatus: vi.fn(),
+	}));
 
 vi.mock("h3", () => ({
 	defineEventHandler: (handler: unknown) => handler,
 	readBody,
+	setResponseStatus,
 	createError: (input: Record<string, unknown>) =>
 		Object.assign(new Error(String(input.message)), input),
 }));
-vi.mock("../../utils/graphql", () => ({ executeMutation, executeQuery }));
-vi.mock("../../utils/auth", () => ({
-	generateSessionToken,
-	hashPassword,
-	setSessionCookie,
-}));
+vi.mock("../../utils/graphql", () => ({ executeMutation }));
+vi.mock("../../utils/auth", () => ({ hashPassword }));
 
-import registerHandler from "./register.post";
+import registerHandler, { REGISTRATION_ACCEPTED } from "./register.post";
+
+const NEW_USER = {
+	data: {
+		insert_users_one: { id: "550e8400-e29b-41d4-a716-446655440000" },
+	},
+	error: null,
+};
+
+const DUPLICATE_EMAIL = {
+	data: null,
+	error: new Error(
+		'Uniqueness violation. duplicate key value violates unique constraint "users_email_key"',
+	),
+};
+
+function registration(email = "USER@example.com") {
+	readBody.mockResolvedValueOnce({
+		email,
+		password: "StrongPassword1",
+		displayName: "User",
+	});
+}
 
 describe("register endpoint", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		hashPassword.mockReturnValue("hashed-password");
+	});
+
 	it("rejects invalid registration data", async () => {
 		readBody.mockResolvedValueOnce({
 			email: "invalid",
@@ -42,57 +58,53 @@ describe("register endpoint", () => {
 		await expect(registerHandler({} as never)).rejects.toMatchObject({
 			statusCode: 400,
 		});
+		expect(executeMutation).not.toHaveBeenCalled();
 	});
 
-	it("rejects duplicate email addresses", async () => {
-		readBody.mockResolvedValueOnce({
-			email: "USER@example.com",
-			password: "StrongPassword1",
-			displayName: "User",
-		});
-		executeQuery.mockResolvedValueOnce({
-			data: { users: [{ id: "existing" }] },
-			error: null,
-		});
-
-		await expect(registerHandler({} as never)).rejects.toMatchObject({
-			statusCode: 409,
-		});
-	});
-
-	it("creates a user and returns a session response", async () => {
-		readBody.mockResolvedValueOnce({
-			email: "USER@example.com",
-			password: "StrongPassword1",
-			displayName: "User",
-		});
-		executeQuery.mockResolvedValueOnce({ data: { users: [] }, error: null });
-		hashPassword.mockReturnValueOnce("hashed-password");
-		executeMutation.mockResolvedValueOnce({
-			data: {
-				insert_users_one: {
-					id: "550e8400-e29b-41d4-a716-446655440000",
-					email: "user@example.com",
-					display_name: "User",
-					photo_url: null,
-					created_at: "2026-01-01T00:00:00.000Z",
-				},
-			},
-			error: null,
-		});
-		generateSessionToken.mockReturnValueOnce("signed-session-token-123");
+	it("creates a new user and answers 202 without signing anyone in", async () => {
+		registration();
+		executeMutation.mockResolvedValueOnce(NEW_USER);
 
 		const result = await registerHandler({} as never);
 
-		expect(result.token).toBe("signed-session-token-123");
-		expect(result.user.email).toBe("user@example.com");
-		expect(setSessionCookie).toHaveBeenCalledWith({}, "signed-session-token-123");
-		expect(executeMutation).toHaveBeenCalledWith(
-			expect.any(String),
-			expect.objectContaining({
-				email: "user@example.com",
-				passwordHash: "hashed-password",
-			}),
-		);
+		expect(result).toEqual(REGISTRATION_ACCEPTED);
+		expect(result).not.toHaveProperty("token");
+		expect(setResponseStatus).toHaveBeenCalledWith({}, 202);
+		expect(executeMutation).toHaveBeenCalledWith(expect.any(String), {
+			email: "user@example.com",
+			displayName: "User",
+			passwordHash: "hashed-password",
+		});
+	});
+
+	it("answers an already-registered email exactly like a new one", async () => {
+		registration();
+		executeMutation.mockResolvedValueOnce(NEW_USER);
+		const fresh = await registerHandler({} as never);
+
+		registration();
+		executeMutation.mockResolvedValueOnce(DUPLICATE_EMAIL);
+		const existing = await registerHandler({} as never);
+
+		expect(existing).toEqual(fresh);
+		expect(setResponseStatus.mock.calls).toEqual([
+			[{}, 202],
+			[{}, 202],
+		]);
+		// The password is hashed on both paths so timing does not differ
+		expect(hashPassword).toHaveBeenCalledTimes(2);
+	});
+
+	it("answers 500 on other database errors", async () => {
+		registration();
+		executeMutation.mockResolvedValueOnce({
+			data: null,
+			error: new Error("connection refused"),
+		});
+
+		await expect(registerHandler({} as never)).rejects.toMatchObject({
+			statusCode: 500,
+		});
+		expect(setResponseStatus).not.toHaveBeenCalled();
 	});
 });

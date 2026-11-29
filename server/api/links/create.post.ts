@@ -35,6 +35,7 @@ import {
 import { executeMutation } from "../../../server/utils/graphql";
 import {
 	generateShortCode,
+	isUniqueViolationError,
 	normalizeDestinationUrl,
 } from "../../../server/utils/helpers";
 import { requireUserId } from "../../../server/utils/require-user";
@@ -46,17 +47,6 @@ interface CreatedShortLinkRow {
 	readonly short_url: string;
 	readonly custom_alias: string | null;
 	readonly created_at: string;
-}
-
-function isUniqueViolationError(error: Error | null): boolean {
-	if (!error) return false;
-	const msg = error.message.toLowerCase();
-	return (
-		msg.includes("uniqueness violation") ||
-		msg.includes("unique constraint") ||
-		msg.includes("duplicate key") ||
-		msg.includes("23505")
-	);
 }
 
 function isValidAdminBypass(event: Parameters<typeof getHeader>[0]): boolean {

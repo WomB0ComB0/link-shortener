@@ -125,7 +125,7 @@ Client-IP rate limits, bans, and the credential cap read the client IP from the 
 | `GET /api/links/me`, `/api/links/public` | Session / `sk_` key / Public | `api` (30/60s token bucket) | List user or public links |
 | `GET /api/links/analytics?shortLinkId={uuid}` | Owner session / `sk_` key | `ai` (20/24h sliding window) | Inspect batched click analytics |
 | `GET /api/security/verify?url={url}` | Public | `verify` (15/60s sliding window) | Run 9-stage URL security & OSINT report |
-| `POST /api/auth/register`, `/login` | Public | `auth` (5/10s sliding window, per client IP); login failures also spend `credential` (per IP) and `account` (per email) | Account lifecycle & HttpOnly session cookies |
+| `POST /api/auth/register`, `/login` | Public | `auth` (5/10s sliding window, per client IP); login failures also spend `credential` (per IP) and `account` (per email) | Register answers `202` with the same body whether or not the email is taken and never signs in; login sets the HttpOnly session cookie |
 | `POST /api/auth/logout`, `GET /api/auth/me` | Session | `api` (30/60s token bucket) | End or read the current session |
 | `POST /api/keys/create`, `GET /list`, `POST /revoke` | Interactive session only | `api` (30/60s token bucket) | Manage SHA-256 hashed `sk_` API keys |
 | `GET /api/health` | Public status / `HEALTH_METRICS_TOKEN` for metrics | Exempt | Public: `healthy` (`200`) or `degraded` (`503`). With `Authorization: Bearer <HEALTH_METRICS_TOKEN>`: Hasura/Redis latency, redirect SLO (`p50`/`p95`/`p99`), cache hit ratio, & rate-limiter metrics |

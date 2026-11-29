@@ -5,6 +5,7 @@ import {
 	isValidAlias,
 	isValidEmail,
 	isValidUrl,
+	isUniqueViolationError,
 	isValidUUID,
 } from "./helpers";
 
@@ -13,6 +14,18 @@ describe("server helpers", () => {
 		const code = generateShortCode(12);
 
 		expect(code).toMatch(/^[a-zA-Z0-9]{12}$/);
+	});
+
+	it("recognizes unique-constraint failures from Hasura and Postgres", () => {
+		expect(
+			isUniqueViolationError(
+				new Error('Uniqueness violation. duplicate key value violates unique constraint "users_email_key"'),
+			),
+		).toBe(true);
+		expect(isUniqueViolationError(new Error("ERROR 23505"))).toBe(true);
+		expect(isUniqueViolationError(new Error("connection refused"))).toBe(false);
+		expect(isUniqueViolationError(null)).toBe(false);
+		expect(isUniqueViolationError(undefined)).toBe(false);
 	});
 
 	it("generates API keys with the documented format", () => {
