@@ -46,6 +46,7 @@ describe("SEO / AEO / GEO artifacts & Schema.org structured data", () => {
 		expect(llmsFull).toContain("Apache License 2.0");
 		expect(llmsFull).toContain("9-Stage Synchronous URL Security & OSINT Pipeline");
 		expect(llmsFull).toContain("ip_address: null");
+		expect(llmsFull).not.toMatch(/master password/i);
 	});
 
 	it("emits valid WebSite, Person, WebApplication, FAQPage, and BreadcrumbList JSON-LD", () => {
