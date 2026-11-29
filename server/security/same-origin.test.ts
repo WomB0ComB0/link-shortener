@@ -138,7 +138,7 @@ describe("checkStateChangingRequest", () => {
 
 	it("checks the origin of requests authorized by any scheme but Bearer", () => {
 		for (const authorization of [
-			"Basic dXNlcjpwYXNz",
+			`Basic ${Buffer.from("u:p").toString("base64")}`,
 			"Negotiate abc",
 			"bearer lowercase-scheme",
 			"Bearer ",

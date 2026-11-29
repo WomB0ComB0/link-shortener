@@ -175,9 +175,8 @@ describe("authentication utilities", () => {
 			readSessionClaim(withAuthorization(`Bearer ${generateApiKey()}`)),
 		).toBeNull();
 		// Other schemes go through the origin check, so the cookie still counts
-		expect(
-			readSessionClaim(withAuthorization("Basic dXNlcjpwYXNz"))?.payload.ver,
-		).toBe(1);
+		const basic = `Basic ${Buffer.from("u:p").toString("base64")}`;
+		expect(readSessionClaim(withAuthorization(basic))?.payload.ver).toBe(1);
 		expect(readSessionClaim(withAuthorization("Bearer "))?.payload.ver).toBe(1);
 	});
 
