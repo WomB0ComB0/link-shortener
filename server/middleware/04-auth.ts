@@ -48,7 +48,7 @@ const PROTECTED_LINK_ROUTES = [
 const API_KEY_ROUTES = ["/api/links/me"] as const;
 
 const AUTH_REQUIRED_MESSAGE =
-	"Authentication required: sign in, or send a Bearer session token or sk_ API key";
+	"Authentication required: sign in, or send an sk_ API key as a Bearer token";
 
 const KEY_MANAGEMENT_AUTH_MESSAGE =
 	"Authentication required: sign in to manage API keys";

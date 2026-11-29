@@ -245,7 +245,7 @@ test("an expired session shows the sign-in prompt without marking pipeline check
 				statusCode: 401,
 				statusMessage: "Unauthorized",
 				message:
-					"Authentication required: sign in, or send a Bearer session token or sk_ API key",
+					"Authentication required: sign in, or send an sk_ API key as a Bearer token",
 			}),
 		});
 	});
