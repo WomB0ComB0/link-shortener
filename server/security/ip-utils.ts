@@ -17,7 +17,8 @@
 /**
  * IP & Hostname SSRF Classification Utilities
  * Single source of truth for blocking private, loopback, link-local,
- * cloud metadata, CGNAT, multicast, reserved, and IPv4-mapped IPv6 addresses.
+ * cloud metadata, CGNAT, multicast, reserved, and IPv6 forms that embed IPv4
+ * (IPv4-mapped, IPv4-compatible, 6to4 and NAT64).
  */
 
 import { isIP } from "node:net";
@@ -236,6 +237,25 @@ function classifyIpv6(ip: string): { isRestricted: boolean; reason: string | nul
 			};
 		}
 		return { isRestricted: false, reason: null };
+	}
+	// ::/96 (deprecated IPv4-compatible IPv6, RFC 4291) -> never a valid destination
+	if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+		return {
+			isRestricted: true,
+			reason: "Reserved (IPv4-compatible IPv6)",
+		};
+	}
+	// 64:ff9b:1::/48 (local-use NAT64, RFC 8215) -> not globally routable
+	if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) {
+		return { isRestricted: true, reason: "Reserved (local-use NAT64)" };
+	}
+	// 2002::/16 (6to4) -> validate the embedded IPv4 in bits 16-47
+	if (g0 === 0x2002) {
+		const embeddedIpv4 = `${g1 >> 8}.${g1 & 0xff}.${g2 >> 8}.${g2 & 0xff}`;
+		const v4 = classifyIpv4(embeddedIpv4);
+		if (v4.isRestricted) {
+			return { isRestricted: true, reason: `6to4 ${v4.reason}` };
+		}
 	}
 	// 64:ff9b::/96 (NAT64) -> validate embedded IPv4
 	if (

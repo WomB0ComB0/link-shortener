@@ -51,6 +51,17 @@ describe("IP and hostname SSRF classifier", () => {
 			"[::ffff:169.254.169.254]",
 			"::ffff:7f00:1",
 			"64:ff9b::10.0.0.1",
+			// IPv4-compatible (deprecated), any embedded address
+			"::127.0.0.1",
+			"[::7f00:1]",
+			"::8.8.8.8",
+			// 6to4 with a private or loopback IPv4 inside
+			"2002:7f00:1::1",
+			"2002:a00:1::",
+			"2002:a9fe:a9fe::1",
+			// Local-use NAT64 (RFC 8215)
+			"64:ff9b:1::7f00:1",
+			"64:ff9b:1:abcd::808:808",
 		];
 
 		for (const ip of restrictedIpv6) {
@@ -65,6 +76,24 @@ describe("IP and hostname SSRF classifier", () => {
 		expect(result.isIp).toBe(true);
 		expect(result.version).toBe(6);
 		expect(result.isRestricted).toBe(false);
+	});
+
+	it("allows 6to4 and well-known NAT64 addresses that embed a public IPv4", () => {
+		for (const ip of ["2002:808:808::1", "64:ff9b::8.8.8.8"]) {
+			const result = classifyIpAddress(ip);
+			expect(result.isIp, ip).toBe(true);
+			expect(result.isRestricted, ip).toBe(false);
+		}
+	});
+
+	it("names the embedded-IPv4 reason for 6to4 and IPv4-compatible forms", () => {
+		expect(classifyIpAddress("2002:7f00:1::1").reason).toBe("6to4 Loopback");
+		expect(classifyIpAddress("::7f00:1").reason).toBe(
+			"Reserved (IPv4-compatible IPv6)",
+		);
+		expect(classifyIpAddress("64:ff9b:1::1").reason).toBe(
+			"Reserved (local-use NAT64)",
+		);
 	});
 
 	it("blocks localhost, internal, cloud metadata, and self-shortener hostnames", () => {
