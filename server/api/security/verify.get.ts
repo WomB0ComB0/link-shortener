@@ -16,13 +16,21 @@
 
 /**
  * Link Security Verification Endpoint
- * Allows users to check URL security before creating a short link
+ * Allows users to check URL security before creating a short link.
+ *
+ * Needs a session or an `sk_` key (enforced by the auth middleware). Besides the
+ * per-IP `verify` limit, each account may run `verifyAccount` checks per hour, since
+ * every check can spend Safe Browsing lookups from the shared quota.
  */
 
 import { createError, defineEventHandler, getQuery } from "h3";
+import { apiGuard } from "../../../lib/api-guard";
 import { verifyLink } from "../../../server/security/verification-pipeline";
+import { rateLimitExceeded } from "../../utils/rate-limit-response";
+import { requireUserId } from "../../utils/require-user";
 
 export default defineEventHandler(async (event) => {
+	const userId = requireUserId(event);
 	const query = getQuery(event);
 	const url = query.url as string;
 
@@ -53,6 +61,15 @@ export default defineEventHandler(async (event) => {
 			statusMessage: "Bad Request",
 			message: "Invalid URL format",
 		});
+	}
+
+	// Charged only for a well-formed URL that is about to be checked
+	const budget = await apiGuard.chargeAccountBudget(
+		"verifyAccount",
+		`user:${userId}`,
+	);
+	if (budget.kind === "limit") {
+		throw rateLimitExceeded(event, budget);
 	}
 
 	try {

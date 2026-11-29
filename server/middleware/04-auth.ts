@@ -18,8 +18,9 @@ import type { H3Event } from "h3";
 import { createError, defineEventHandler, getHeader } from "h3";
 import { apiGuard } from "../../lib/api-guard";
 import { getClientIP } from "../../lib/get-ip";
+import { normalizeRequestPath } from "../../lib/request-path";
 import {
-	getUserIdFromHeaders,
+	resolveSessionUserId,
 	verifyApiKeyFromHeaders,
 } from "../utils/auth.js";
 import { rateLimitExceeded } from "../utils/rate-limit-response";
@@ -31,12 +32,14 @@ const SESSION_ONLY_ROUTES = [
 	"/api/keys/revoke",
 ] as const;
 
-// Protected link routes (session or API key)
+// Protected link routes (session or API key). URL verification is included because
+// every call spends outbound probes and the Safe Browsing lookup quota.
 const PROTECTED_LINK_ROUTES = [
 	"/api/links/create",
 	"/api/links/update",
 	"/api/links/delete",
 	"/api/links/analytics",
+	"/api/security/verify",
 ] as const;
 
 // Routes whose handlers accept a session or an `sk_` key and answer anonymous callers
@@ -45,7 +48,7 @@ const PROTECTED_LINK_ROUTES = [
 const API_KEY_ROUTES = ["/api/links/me"] as const;
 
 const AUTH_REQUIRED_MESSAGE =
-	"Authentication required: sign in, or send a Bearer session token or sk_ API key";
+	"Authentication required: sign in, or send an sk_ API key as a Bearer token";
 
 const KEY_MANAGEMENT_AUTH_MESSAGE =
 	"Authentication required: sign in to manage API keys";
@@ -136,6 +139,7 @@ const matchesAny = (path: string, routes: readonly string[]): boolean =>
  * rate-limited clients are rejected before any credential is checked.
  *
  * Least-privilege rules:
+ * - Sessions count only while not revoked (their version matches `session_version`).
  * - `/api/keys/*`: requires an interactive user session (HttpOnly cookie or session Bearer);
  *   `sk_` API keys cannot mint/revoke other API keys, and nothing else is accepted.
  * - `/api/links/*` protected routes: accept a session cookie/Bearer or an active hashed
@@ -148,7 +152,7 @@ const matchesAny = (path: string, routes: readonly string[]): boolean =>
  * is spent, further attempts get `429` without being verified.
  */
 export default defineEventHandler(async (event: H3Event) => {
-	const path = (event.path || "").split("?")[0] || "";
+	const path = normalizeRequestPath(event.path);
 
 	const isSessionOnly = matchesAny(path, SESSION_ONLY_ROUTES);
 	const isProtectedLink = matchesAny(path, PROTECTED_LINK_ROUTES);
@@ -158,7 +162,8 @@ export default defineEventHandler(async (event: H3Event) => {
 		return;
 	}
 
-	const sessionUserId = getUserIdFromHeaders(event);
+	// Signature, expiry and revocation (session_version) are all checked here
+	const sessionUserId = await resolveSessionUserId(event);
 	if (sessionUserId) {
 		setAuthenticatedUser(event, sessionUserId);
 		return;

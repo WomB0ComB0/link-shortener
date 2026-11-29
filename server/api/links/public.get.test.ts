@@ -36,7 +36,7 @@ describe("public links endpoint", () => {
 			{
 				id: "id-1",
 				shortUrl: "abc123",
-				originalUrl: "https://example.com",
+				originalUrl: "https://example.com/",
 				customAlias: null,
 				createdAt: "2026-01-01T00:00:00.000Z",
 				totalClicks: 3,
@@ -44,11 +44,88 @@ describe("public links endpoint", () => {
 		]);
 	});
 
+	it("queries only active links their owners listed publicly", async () => {
+		getQuery.mockReturnValue({});
+		executeQuery.mockResolvedValueOnce({ data: { short_links: [] }, error: null });
+
+		await publicLinksHandler({} as never);
+
+		const [query] = executeQuery.mock.calls.at(-1) as [string];
+		expect(query).toContain("is_public: {_eq: true}");
+		expect(query).toContain("is_active: {_eq: true}");
+	});
+
+	it("strips query strings, fragments and credentials from destinations", async () => {
+		getQuery.mockReturnValue({});
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links: [
+					{
+						id: "id-3",
+						short_url: "share1",
+						original_url:
+							"https://docs.example.com/d/abc/edit?usp=sharing&invite=t0k3n#section-2",
+						custom_alias: null,
+						created_at: "2026-01-01T00:00:00.000Z",
+						clicks_aggregate: { aggregate: { count: 1 } },
+					},
+					{
+						id: "id-4",
+						short_url: "send1",
+						original_url: "https://user:pw@send.example/#/send/key-in-fragment",
+						custom_alias: null,
+						created_at: "2026-01-01T00:00:00.000Z",
+						clicks_aggregate: { aggregate: { count: 0 } },
+					},
+					{
+						id: "id-5",
+						short_url: "broken",
+						original_url: "not a url",
+						custom_alias: null,
+						created_at: "2026-01-01T00:00:00.000Z",
+						clicks_aggregate: { aggregate: { count: 0 } },
+					},
+				],
+			},
+			error: null,
+		});
+
+		const links = await publicLinksHandler({} as never);
+
+		expect(links.map((l) => l.originalUrl)).toEqual([
+			"https://docs.example.com/d/abc/edit",
+			"https://send.example/",
+		]);
+		expect(JSON.stringify(links)).not.toMatch(/t0k3n|key-in-fragment|pw@/);
+	});
+
 	it("returns an empty list when GraphQL fails", async () => {
 		getQuery.mockReturnValue({});
 		executeQuery.mockResolvedValueOnce({ data: null, error: "down" });
 
 		await expect(publicLinksHandler({} as never)).resolves.toEqual([]);
+	});
+
+	it("shows an empty feed, never unfiltered links, before migration 007", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			getQuery.mockReturnValue({});
+			executeQuery.mockReset();
+			executeQuery.mockResolvedValueOnce({
+				data: null,
+				error: new Error(
+					"[GraphQL] field 'is_public' not found in type: 'short_links_bool_exp'",
+				),
+			});
+
+			await expect(publicLinksHandler({} as never)).resolves.toEqual([]);
+			expect(executeQuery).toHaveBeenCalledTimes(1);
+			expect(String(logged.mock.calls.at(-1)?.[0])).toContain(
+				"migrations/007_add_short_link_visibility.sql",
+			);
+		} finally {
+			logged.mockRestore();
+		}
 	});
 
 	it("falls back to flat link and click queries when clicks_aggregate is not tracked", async () => {
@@ -81,7 +158,7 @@ describe("public links endpoint", () => {
 			{
 				id: "id-2",
 				shortUrl: "proj",
-				originalUrl: "https://mikeodnis.dev",
+				originalUrl: "https://mikeodnis.dev/",
 				customAlias: "proj",
 				createdAt: "2026-01-01T00:00:00.000Z",
 				totalClicks: 2,

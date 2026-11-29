@@ -53,6 +53,20 @@ export function normalizeDestinationUrl(rawUrl: string): string {
 }
 
 /**
+ * True when a Hasura/Postgres write failed on a unique constraint (duplicate key).
+ */
+export function isUniqueViolationError(error: Error | null | undefined): boolean {
+	if (!error) return false;
+	const msg = error.message.toLowerCase();
+	return (
+		msg.includes("uniqueness violation") ||
+		msg.includes("unique constraint") ||
+		msg.includes("duplicate key") ||
+		msg.includes("23505")
+	);
+}
+
+/**
  * Validate a URL using Effect Schema
  */
 export function isValidUrl(url: string): boolean {

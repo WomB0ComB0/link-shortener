@@ -1,7 +1,7 @@
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanMiddleware } from "nitropack/core";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RATE_LIMITS } from "../../lib/rate-limit";
 import {
 	createMemoryGuardBackend,
@@ -11,6 +11,7 @@ import {
 const harness = vi.hoisted(() => ({
 	memory: null as { backend: unknown } | null,
 	getUserIdFromHeaders: vi.fn(),
+	resolveSessionUserId: vi.fn(),
 	verifyApiKeyFromHeaders: vi.fn(),
 }));
 
@@ -29,6 +30,7 @@ vi.mock("../../lib/api-guard", async (importOriginal) => {
 });
 vi.mock("../utils/auth", () => ({
 	getUserIdFromHeaders: harness.getUserIdFromHeaders,
+	resolveSessionUserId: harness.resolveSessionUserId,
 	verifyApiKeyFromHeaders: harness.verifyApiKeyFromHeaders,
 }));
 vi.mock("h3", () => ({
@@ -47,6 +49,7 @@ const SERVER_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // Nitro bundled with `nuxt` (not a direct dependency).
 const NUXT_TEST_FILE_IGNORE = ["**/*.{spec,test}.{js,cts,mts,ts,jsx,tsx}"];
 const CHAIN_MODULES: Record<string, () => Promise<{ default: Middleware }>> = {
+	"025-same-origin.ts": () => import("./025-same-origin") as never,
 	"03-rate-limit.ts": () => import("./03-rate-limit") as never,
 	"04-auth.ts": () => import("./04-auth") as never,
 };
@@ -71,7 +74,12 @@ function apiRequest(
 ) {
 	return {
 		path,
-		headers: new Headers({ "x-vercel-forwarded-for": ip, ...headers }),
+		// Same-origin by default, as the app's own fetches are
+		headers: new Headers({
+			"x-vercel-forwarded-for": ip,
+			"sec-fetch-site": "same-origin",
+			...headers,
+		}),
 		node: { req: { method }, res: { setHeader: vi.fn() } },
 		context: {} as { user?: { id: string } },
 	};
@@ -97,6 +105,8 @@ async function statusOf(event: ReturnType<typeof apiRequest>) {
 
 describe("rate-limit + auth middleware chain", () => {
 	beforeAll(async () => {
+		// The requests below carry Vercel's client-IP header
+		vi.stubEnv("TRUSTED_PROXY", "vercel");
 		const order = await nitroMiddlewareOrder();
 		chain = await Promise.all(
 			order.flatMap((file) => {
@@ -106,11 +116,16 @@ describe("rate-limit + auth middleware chain", () => {
 		);
 	});
 
+	afterAll(() => {
+		vi.unstubAllEnvs();
+	});
+
 	beforeEach(() => {
 		vi.clearAllMocks();
 		memory = createMemoryGuardBackend();
 		harness.memory = memory;
 		harness.getUserIdFromHeaders.mockReturnValue(null);
+		harness.resolveSessionUserId.mockResolvedValue(null);
 		harness.verifyApiKeyFromHeaders.mockImplementation(
 			async (event: { headers: Headers }) =>
 				event.headers.get("authorization") === `Bearer ${VALID_KEY}`
@@ -119,15 +134,55 @@ describe("rate-limit + auth middleware chain", () => {
 		);
 	});
 
-	it("registers rate limiting before auth in Nitro's middleware order", async () => {
+	it("registers the same-origin guard, then rate limiting, then auth in Nitro's middleware order", async () => {
 		await expect(nitroMiddlewareOrder()).resolves.toEqual([
 			"00-security-headers.ts",
 			"01-request-id.ts",
 			"02-shortlink-redirect.ts",
+			"025-same-origin.ts",
 			"03-rate-limit.ts",
 			"04-auth.ts",
 		]);
-		expect(chain).toHaveLength(2);
+		expect(chain).toHaveLength(3);
+	});
+
+	it("refuses forged cross-site writes before charging any rate-limit or credential budget", async () => {
+		const ip = "203.0.113.31";
+		const forged: Array<[string, string, Record<string, string>, number]> = [
+			// HTML form login (login CSRF)
+			[
+				"POST",
+				"/api/auth/login",
+				{
+					"sec-fetch-site": "cross-site",
+					"content-type": "application/x-www-form-urlencoded",
+					"content-length": "40",
+				},
+				415,
+			],
+			// JSON from another site, or from a sibling subdomain
+			[
+				"POST",
+				"/api/auth/register",
+				{ "sec-fetch-site": "cross-site", "content-type": "application/json" },
+				403,
+			],
+			[
+				"POST",
+				"/api/keys/create",
+				{ "sec-fetch-site": "same-site", "content-type": "application/json" },
+				403,
+			],
+			["POST", "/api/auth/logout", { "sec-fetch-site": "same-site" }, 403],
+		];
+		for (const [method, path, headers, status] of forged) {
+			await expect(
+				statusOf(apiRequest(method, path, ip, headers)),
+				path,
+			).resolves.toBe(status);
+		}
+		expect(Object.values(memory.charged).flat()).toHaveLength(0);
+		expect(harness.resolveSessionUserId).not.toHaveBeenCalled();
 	});
 
 	it("ignores x-master-password on link routes without spending the credential budget", async () => {
@@ -249,6 +304,10 @@ describe("rate-limit + auth middleware chain", () => {
 			["POST", "/api/auth/login", "auth"],
 			["GET", "/api/security/verify?url=https://example.com", "verify"],
 		] as const) {
+			// Verification needs a signed-in caller; the random key rides along unused
+			harness.resolveSessionUserId.mockResolvedValue(
+				policy === "verify" ? "session-user" : null,
+			);
 			const budget = RATE_LIMITS[policy].tokens;
 			const statuses = [];
 			for (let i = 0; i <= budget; i++) {
@@ -263,6 +322,28 @@ describe("rate-limit + auth middleware chain", () => {
 			expect(statuses).toEqual([...Array(budget).fill(200), 429]);
 			expect(new Set(memory.charged[policy])).toEqual(new Set([ip]));
 		}
+	});
+
+	it("requires a session or a valid sk_ key for URL verification", async () => {
+		const ip = "203.0.113.32";
+		const path = "/api/security/verify?url=https://example.com";
+
+		await expect(statusOf(apiRequest("GET", path, ip))).resolves.toBe(401);
+		await expect(
+			statusOf(
+				apiRequest("GET", path, ip, {
+					// Built at runtime so no key-shaped literal lands in the repo
+					authorization: `Bearer sk_${"g".repeat(43)}`,
+				}),
+			),
+		).resolves.toBe(401);
+		expect(memory.charged.credential).toEqual([ip]);
+
+		const keyed = apiRequest("GET", path, ip, {
+			authorization: `Bearer ${VALID_KEY}`,
+		});
+		await expect(runChain(keyed)).resolves.toBeUndefined();
+		expect(keyed.context.user).toEqual({ id: "key-owner" });
 	});
 
 	it("keeps legitimate verified-key traffic working without spending the failure budget", async () => {

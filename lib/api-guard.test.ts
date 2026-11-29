@@ -66,6 +66,10 @@ function makeBackend(
 			ai: makeLimiter(ok),
 			slow: makeLimiter(slow),
 			credential: makeLimiter(ok),
+			login: makeLimiter(ok),
+			account: makeLimiter(ok),
+			accountCeiling: makeLimiter(ok),
+			verifyAccount: makeLimiter(ok),
 		},
 	};
 }
@@ -132,6 +136,32 @@ describe("API guard & distributed rate limiter", () => {
 			limiter: "api",
 		});
 		expect(classifyRequest("GET", "/api/aB92xK7")).toEqual({
+			checkBans: true,
+			limiter: "redirect",
+		});
+	});
+
+	it("classifies trailing-slash and repeated-slash spellings like the canonical path", () => {
+		const create = { checkBans: true, limiter: "create" };
+		expect(classifyRequest("POST", "/api/links/create/")).toEqual(create);
+		expect(classifyRequest("POST", "/api/links/create//")).toEqual(create);
+		expect(classifyRequest("POST", "/api/links//create")).toEqual(create);
+		expect(classifyRequest("POST", "/api/links/create/?x=1")).toEqual(create);
+		expect(classifyRequest("PATCH", "/api/links/update/")).toEqual(create);
+		expect(classifyRequest("GET", "/api/security/verify/")).toEqual({
+			checkBans: true,
+			limiter: "verify",
+		});
+		expect(classifyRequest("GET", "/api/auth/me/")).toEqual({
+			checkBans: true,
+			limiter: "api",
+		});
+		expect(classifyRequest("POST", "/api/auth/login/")).toEqual({
+			checkBans: true,
+			limiter: "auth",
+		});
+		// A short code with a trailing slash is still a redirect lookup
+		expect(classifyRequest("GET", "/api/aB92xK7/")).toEqual({
 			checkBans: true,
 			limiter: "redirect",
 		});
@@ -488,14 +518,14 @@ describe("API guard & distributed rate limiter", () => {
 		});
 	});
 
-	it("reserves credential attempts atomically so a parallel burst never exceeds the budget", async () => {
+	it("reserves login attempts atomically so a parallel burst never exceeds the budget", async () => {
 		const memory = createMemoryGuardBackend();
 		const guard = createApiGuard({ getBackend: () => memory.backend });
-		const budget = RATE_LIMITS.credential.tokens;
+		const budget = RATE_LIMITS.login.tokens;
 
 		const reservations = await Promise.all(
 			Array.from({ length: budget * 4 }, () =>
-				guard.reserveCredentialAttempt("203.0.113.62"),
+				guard.reserveLoginAttempt("203.0.113.62"),
 			),
 		);
 
@@ -507,7 +537,7 @@ describe("API guard & distributed rate limiter", () => {
 		).toHaveLength(budget * 3);
 		expect(reservations.at(-1)?.verdict).toMatchObject({
 			kind: "limit",
-			policy: "credential",
+			policy: "login",
 		});
 	});
 
@@ -515,36 +545,35 @@ describe("API guard & distributed rate limiter", () => {
 		const memory = createMemoryGuardBackend();
 		const guard = createApiGuard({ getBackend: () => memory.backend });
 		const ip = "203.0.113.63";
-		const budget = RATE_LIMITS.credential.tokens;
+		const budget = RATE_LIMITS.login.tokens;
 
 		for (let i = 0; i < budget * 2; i++) {
-			const reservation = await guard.reserveCredentialAttempt(ip);
+			const reservation = await guard.reserveLoginAttempt(ip);
 			expect(reservation.verdict.kind).toBe("allow");
 			await reservation.release();
 			await reservation.release();
 		}
-		expect(memory.refunded.credential).toEqual(Array(budget * 2).fill(ip));
-		await expect(guard.checkCredentialLockout(ip)).resolves.toMatchObject({
-			kind: "allow",
-			rateLimit: { remaining: budget },
-		});
+		expect(memory.refunded.login).toEqual(Array(budget * 2).fill(ip));
+		await expect(
+			memory.backend.limiters.login.getRemaining(ip),
+		).resolves.toMatchObject({ remaining: budget });
 
 		// A denied reservation charged nothing, so releasing it refunds nothing
-		for (let i = 0; i < budget; i++) await guard.reserveCredentialAttempt(ip);
-		const denied = await guard.reserveCredentialAttempt(ip);
+		for (let i = 0; i < budget; i++) await guard.reserveLoginAttempt(ip);
+		const denied = await guard.reserveLoginAttempt(ip);
 		expect(denied.verdict.kind).toBe("limit");
 		await denied.release();
-		expect(memory.refunded.credential).toHaveLength(budget * 2);
+		expect(memory.refunded.login).toHaveLength(budget * 2);
 	});
 
 	it("refunds on the shared store with a negative rate on the same key", async () => {
 		const backend = makeBackend();
 		const guard = createApiGuard({ getBackend: () => backend });
 
-		const reservation = await guard.reserveCredentialAttempt("2001:db8::1");
+		const reservation = await guard.reserveLoginAttempt("2001:db8::1");
 		await reservation.release();
 
-		const calls = vi.mocked(backend.limiters.credential.limit).mock.calls;
+		const calls = vi.mocked(backend.limiters.login.limit).mock.calls;
 		expect(calls).toHaveLength(2);
 		const [[chargedKey], [refundedKey, options]] = calls as unknown as [
 			[string],
@@ -557,10 +586,10 @@ describe("API guard & distributed rate limiter", () => {
 	it("refunds through the local fallback when the reservation was charged there", async () => {
 		const guard = createApiGuard({ getBackend: () => null });
 		const ip = "198.51.100.62";
-		const budget = RATE_LIMITS.credential.localFallbackLimit;
+		const budget = RATE_LIMITS.login.localFallbackLimit;
 
 		for (let i = 0; i < budget * 2; i++) {
-			const reservation = await guard.reserveCredentialAttempt(ip);
+			const reservation = await guard.reserveLoginAttempt(ip);
 			expect(reservation.verdict).toMatchObject({
 				kind: "allow",
 				rateLimit: { fallback: true },
@@ -569,11 +598,315 @@ describe("API guard & distributed rate limiter", () => {
 		}
 		for (let i = 0; i < budget; i++) {
 			await expect(
-				guard.reserveCredentialAttempt(ip),
+				guard.reserveLoginAttempt(ip),
 			).resolves.toMatchObject({ verdict: { kind: "allow" } });
 		}
-		await expect(guard.reserveCredentialAttempt(ip)).resolves.toMatchObject({
-			verdict: { kind: "limit", policy: "credential", fallback: true },
+		await expect(guard.reserveLoginAttempt(ip)).resolves.toMatchObject({
+			verdict: { kind: "limit", policy: "login", fallback: true },
+		});
+	});
+
+	it("locks one network out of an account without locking out other networks", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({ getBackend: () => memory.backend });
+		const accountKey = "acct-0123456789abcdef";
+		const budget = RATE_LIMITS.account.tokens;
+		const guesser = "2001:db8:1:2::10";
+
+		const verdicts = [];
+		for (let i = 0; i <= budget; i++) {
+			const reservation = await guard.reserveLoginAttempt(guesser, {
+				accountKey,
+			});
+			verdicts.push(reservation.verdict);
+		}
+		expect(verdicts.slice(0, budget).map((v) => v.kind)).toEqual(
+			Array(budget).fill("allow"),
+		);
+		expect(verdicts.at(-1)).toMatchObject({ kind: "limit", policy: "account" });
+		// Another address in the same /64 is the same network
+		await expect(
+			guard.reserveLoginAttempt("2001:db8:1:2::99", { accountKey }),
+		).resolves.toMatchObject({ verdict: { kind: "limit", policy: "account" } });
+
+		// The owner on another network still gets in
+		await expect(
+			guard.reserveLoginAttempt("198.51.100.20", { accountKey }),
+		).resolves.toMatchObject({ verdict: { kind: "allow" } });
+		// The guessing network can still sign in to other accounts
+		await expect(
+			guard.reserveLoginAttempt(guesser, { accountKey: "acct-other" }),
+		).resolves.toMatchObject({ verdict: { kind: "allow" } });
+		// Refused guesses gave their per-IP attempt back and never reached the ceiling
+		expect(memory.charged.accountCeiling).toHaveLength(budget + 2);
+		expect(memory.refunded.login).toHaveLength(2);
+	});
+
+	it("caps guesses spread over many networks with the account ceiling", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({ getBackend: () => memory.backend });
+		const accountKey = "acct-ceiling";
+		const ceiling = RATE_LIMITS.accountCeiling.tokens;
+
+		const verdicts = [];
+		for (let i = 0; i <= ceiling; i++) {
+			const reservation = await guard.reserveLoginAttempt(
+				`203.0.113.${100 + i}`,
+				{ accountKey },
+			);
+			verdicts.push(reservation.verdict);
+		}
+
+		expect(verdicts.slice(0, ceiling).every((v) => v.kind === "allow")).toBe(
+			true,
+		);
+		expect(verdicts.at(-1)).toMatchObject({
+			kind: "limit",
+			policy: "accountCeiling",
+			windowSeconds: RATE_LIMITS.accountCeiling.windowSeconds,
+		});
+		// The refused attempt gave back what it had charged before the ceiling
+		const last = `203.0.113.${100 + ceiling}`;
+		expect(memory.refunded.login).toEqual([last]);
+		expect(memory.refunded.account).toEqual([`${accountKey}:${last}`]);
+		// Other accounts are unaffected
+		await expect(
+			guard.reserveLoginAttempt(last, { accountKey: "acct-other" }),
+		).resolves.toMatchObject({ verdict: { kind: "allow" } });
+	});
+
+	it("needs many networks to fill the ceiling, and lets the owner back in once guessing stops", async () => {
+		let clock = 1_800_000_000_000;
+		const memory = createMemoryGuardBackend(() => clock);
+		const guard = createApiGuard({
+			getBackend: () => memory.backend,
+			now: () => clock,
+		});
+		const accountKey = "acct-owner";
+		const perNetwork = RATE_LIMITS.account.tokens;
+		const ceiling = RATE_LIMITS.accountCeiling.tokens;
+		const networksNeeded = Math.ceil(ceiling / perNetwork);
+
+		// Each network spends its whole budget, plus refused extra guesses
+		for (let n = 0; n < networksNeeded; n++) {
+			for (let i = 0; i < perNetwork * 3; i++) {
+				await guard.reserveLoginAttempt(`198.51.100.${n + 1}`, { accountKey });
+			}
+		}
+		expect(memory.charged.accountCeiling).toHaveLength(ceiling);
+		await expect(
+			guard.reserveLoginAttempt("192.0.2.1", { accountKey }),
+		).resolves.toMatchObject({
+			verdict: { kind: "limit", policy: "accountCeiling" },
+		});
+
+		// Two ceiling windows later the owner signs in again
+		clock += 2 * RATE_LIMITS.accountCeiling.windowSeconds * 1000;
+		await expect(
+			guard.reserveLoginAttempt("192.0.2.1", { accountKey }),
+		).resolves.toMatchObject({ verdict: { kind: "allow" } });
+	});
+
+	it("refuses an account attempt from a locked-out IP without charging the account", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({ getBackend: () => memory.backend });
+		const ip = "203.0.113.70";
+		for (let i = 0; i < RATE_LIMITS.login.tokens; i++) {
+			await guard.reserveLoginAttempt(ip);
+		}
+
+		const reservation = await guard.reserveLoginAttempt(ip, {
+			accountKey: "acct-locked-ip",
+		});
+
+		expect(reservation.verdict).toMatchObject({
+			kind: "limit",
+			policy: "login",
+		});
+		expect(memory.charged.account).toHaveLength(0);
+		expect(memory.charged.accountCeiling).toHaveLength(0);
+	});
+
+	it("releases the IP and both account attempts on success", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({ getBackend: () => memory.backend });
+
+		const reservation = await guard.reserveLoginAttempt("203.0.113.71", {
+			accountKey: "acct-release",
+		});
+		await reservation.release();
+		await reservation.release();
+
+		expect(memory.refunded.login).toEqual(["203.0.113.71"]);
+		expect(memory.refunded.account).toEqual(["acct-release:203.0.113.71"]);
+		expect(memory.refunded.accountCeiling).toEqual(["acct-release"]);
+	});
+
+	it("keeps password and API-key failures from one IP in separate budgets", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({ getBackend: () => memory.backend });
+		const ip = "203.0.113.72";
+
+		for (let i = 0; i < RATE_LIMITS.login.tokens; i++) {
+			await guard.reserveLoginAttempt(ip);
+		}
+		await expect(guard.reserveLoginAttempt(ip)).resolves.toMatchObject({
+			verdict: { kind: "limit", policy: "login" },
+		});
+		// Wrong passwords never lock out API keys on the same IP
+		await expect(guard.checkCredentialLockout(ip)).resolves.toMatchObject({
+			kind: "allow",
+			rateLimit: { remaining: RATE_LIMITS.credential.tokens },
+		});
+
+		for (let i = 0; i < RATE_LIMITS.credential.tokens; i++) {
+			await guard.recordCredentialFailure("203.0.113.73");
+		}
+		await expect(
+			guard.checkCredentialLockout("203.0.113.73"),
+		).resolves.toMatchObject({ kind: "limit", policy: "credential" });
+		// ...and wrong keys never lock out password sign-in
+		await expect(
+			guard.reserveLoginAttempt("203.0.113.73"),
+		).resolves.toMatchObject({ verdict: { kind: "allow" } });
+		expect(memory.charged.credential).not.toContain(ip);
+	});
+
+	it("limits, bans and budgets loopback clients like any other outside dev builds", async () => {
+		const memory = createMemoryGuardBackend();
+		// The default outside a Nitro dev build (as here)
+		const guard = createApiGuard({ getBackend: () => memory.backend });
+
+		await guard.check({
+			method: "POST",
+			pathname: "/api/auth/login",
+			clientIp: "127.0.0.1",
+		});
+		expect(memory.charged.auth).toEqual(["127.0.0.1"]);
+
+		for (let i = 0; i < RATE_LIMITS.credential.tokens; i++) {
+			await guard.recordCredentialFailure("::1");
+		}
+		await expect(guard.checkCredentialLockout("::1")).resolves.toMatchObject({
+			kind: "limit",
+			policy: "credential",
+		});
+		await guard.reserveLoginAttempt("127.0.0.1");
+		expect(memory.charged.login).toEqual(["127.0.0.1"]);
+
+		memory.bannedIps.add("127.0.0.1");
+		await expect(
+			guard.check({ method: "GET", pathname: "/api/links/me", clientIp: "127.0.0.1" }),
+		).resolves.toEqual({ kind: "ban" });
+	});
+
+	it("exempts loopback clients from per-IP limits only when asked (dev builds)", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({
+			getBackend: () => memory.backend,
+			exemptLoopback: true,
+		});
+		memory.bannedIps.add("127.0.0.1");
+
+		await expect(
+			guard.check({ method: "POST", pathname: "/api/auth/login", clientIp: "127.0.0.1" }),
+		).resolves.toEqual({ kind: "allow" });
+		for (let i = 0; i < RATE_LIMITS.credential.tokens * 2; i++) {
+			await guard.recordCredentialFailure("::1");
+		}
+		await expect(guard.checkCredentialLockout("::1")).resolves.toEqual({
+			kind: "allow",
+		});
+		expect(memory.charged.auth).toHaveLength(0);
+		expect(memory.charged.credential).toHaveLength(0);
+	});
+
+	it("still charges the account buckets for exempt loopback clients", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({
+			getBackend: () => memory.backend,
+			exemptLoopback: true,
+		});
+
+		await guard.reserveLoginAttempt("127.0.0.1", {
+			accountKey: "acct-loopback",
+		});
+
+		expect(memory.charged.login).toHaveLength(0);
+		expect(memory.charged.account).toEqual(["acct-loopback:127.0.0.1"]);
+		expect(memory.charged.accountCeiling).toEqual(["acct-loopback"]);
+	});
+
+	it("enforces both account budgets through the local fallback when Redis is down", async () => {
+		const guard = createApiGuard({ getBackend: () => null });
+		const perNetwork = RATE_LIMITS.account.localFallbackLimit;
+		for (let i = 0; i < perNetwork; i++) {
+			await expect(
+				guard.reserveLoginAttempt("198.51.100.70", {
+					accountKey: "acct-fallback",
+				}),
+			).resolves.toMatchObject({ verdict: { kind: "allow" } });
+		}
+		await expect(
+			guard.reserveLoginAttempt("198.51.100.70", {
+				accountKey: "acct-fallback",
+			}),
+		).resolves.toMatchObject({
+			verdict: { kind: "limit", policy: "account", fallback: true },
+		});
+
+		const ceiling = RATE_LIMITS.accountCeiling.localFallbackLimit;
+		for (let i = 0; i < ceiling; i++) {
+			await expect(
+				guard.reserveLoginAttempt(`203.0.113.${10 + i}`, {
+					accountKey: "acct-fallback-wide",
+				}),
+			).resolves.toMatchObject({ verdict: { kind: "allow" } });
+		}
+		await expect(
+			guard.reserveLoginAttempt("203.0.113.200", {
+				accountKey: "acct-fallback-wide",
+			}),
+		).resolves.toMatchObject({
+			verdict: { kind: "limit", policy: "accountCeiling", fallback: true },
+		});
+	});
+
+	it("charges a per-account budget, refusing once it is spent", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({ getBackend: () => memory.backend });
+		const budget = RATE_LIMITS.verifyAccount.tokens;
+
+		for (let i = 0; i < budget; i++) {
+			await expect(
+				guard.chargeAccountBudget("verifyAccount", "user:alice"),
+			).resolves.toMatchObject({ kind: "allow" });
+		}
+		await expect(
+			guard.chargeAccountBudget("verifyAccount", "user:alice"),
+		).resolves.toMatchObject({
+			kind: "limit",
+			policy: "verifyAccount",
+			windowSeconds: RATE_LIMITS.verifyAccount.windowSeconds,
+		});
+		await expect(
+			guard.chargeAccountBudget("verifyAccount", "user:bob"),
+		).resolves.toMatchObject({ kind: "allow" });
+		expect(memory.charged.verifyAccount).toHaveLength(budget + 2);
+	});
+
+	it("keeps the per-account budget through the local fallback when Redis is down", async () => {
+		const guard = createApiGuard({ getBackend: () => null });
+		const budget = RATE_LIMITS.verifyAccount.localFallbackLimit;
+		for (let i = 0; i < budget; i++) {
+			await guard.chargeAccountBudget("verifyAccount", "user:carol");
+		}
+		await expect(
+			guard.chargeAccountBudget("verifyAccount", "user:carol"),
+		).resolves.toMatchObject({
+			kind: "limit",
+			policy: "verifyAccount",
+			fallback: true,
 		});
 	});
 
@@ -585,12 +918,12 @@ describe("API guard & distributed rate limiter", () => {
 			now: () => clock,
 		});
 
-		const reservation = await guard.reserveCredentialAttempt("203.0.113.64");
+		const reservation = await guard.reserveLoginAttempt("203.0.113.64");
 		expect(reservation.verdict.kind).toBe("allow");
-		clock += RATE_LIMITS.credential.windowSeconds * 1000;
+		clock += RATE_LIMITS.login.windowSeconds * 1000;
 		await reservation.release();
 
-		expect(memory.refunded.credential).toHaveLength(0);
+		expect(memory.refunded.login).toHaveLength(0);
 	});
 
 	it("builds standard IETF RateLimit-* + RateLimit-Policy + legacy X-RateLimit-* headers", () => {

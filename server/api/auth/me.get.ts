@@ -18,38 +18,61 @@
  * User profile endpoint
  * GET /api/auth/me
  * Type-safe with Effect Schema
+ *
+ * Answers `401` (and clears the cookie) when the session is revoked or its user is
+ * gone. An active session older than `SESSION_RENEW_AFTER_MS` gets a fresh token, so
+ * sessions in use slide forward while idle ones expire.
  */
 
 import { createError, defineEventHandler } from "h3";
 import { GET_USER_BY_ID } from "../../../lib/graphql/operations";
 import { UserProfileResponse } from "../../../server/schemas/index";
-import { getUserIdFromHeaders } from "../../utils/auth";
+import {
+	clearSessionCookie,
+	generateSessionToken,
+	isCurrentSession,
+	readSessionClaim,
+	setSessionCookie,
+	shouldRenewSession,
+} from "../../utils/auth";
 import { executeQuery } from "../../utils/graphql";
+import { withOptionalColumn, withoutLines } from "../../utils/schema-compat";
+
+// Before migration 006 there is no session_version; every user is then at version 0
+const LEGACY_USER_QUERY = withoutLines(GET_USER_BY_ID, ["session_version"]);
+
+interface UserRows {
+	users: Array<{
+		id: string;
+		email: string;
+		display_name: string | null;
+		photo_url: string | null;
+		session_version?: number;
+		created_at: string;
+	}>;
+}
+
+function unauthorized() {
+	return createError({
+		statusCode: 401,
+		statusMessage: "Unauthorized - valid token required",
+	});
+}
 
 export default defineEventHandler(async (event) => {
 	try {
-		// Get user ID from auth token (type-safe)
-		const userId = getUserIdFromHeaders(event);
-
-		if (!userId) {
-			throw createError({
-				statusCode: 401,
-				statusMessage: "Unauthorized - valid token required",
-			});
+		const claim = readSessionClaim(event);
+		if (!claim) {
+			throw unauthorized();
 		}
 
-		// Get user details
-		const { data, error: queryError } = await executeQuery<{
-			users: Array<{
-				id: string;
-				email: string;
-				display_name: string | null;
-				photo_url: string | null;
-				created_at: string;
-			}>;
-		}>(GET_USER_BY_ID, {
-			userId: userId,
-		});
+		// One lookup serves the profile and the revocation check
+		const variables = { userId: claim.payload.userId };
+		const { data, error: queryError } = await withOptionalColumn(
+			"users.session_version",
+			() => executeQuery<UserRows>(GET_USER_BY_ID, variables),
+			() => executeQuery<UserRows>(LEGACY_USER_QUERY, variables),
+		);
 
 		if (queryError) {
 			console.error("GraphQL query error:", queryError);
@@ -59,16 +82,19 @@ export default defineEventHandler(async (event) => {
 			});
 		}
 
-		const users = data?.users || [];
-
-		if (users.length === 0) {
-			throw createError({
-				statusCode: 404,
-				statusMessage: "User not found",
-			});
+		const found = data?.users?.[0];
+		const user = found
+			? { ...found, session_version: found.session_version ?? 0 }
+			: undefined;
+		if (!user || !isCurrentSession(claim.payload, user.session_version)) {
+			// Deleted user or revoked session: drop the dead cookie as well
+			clearSessionCookie(event);
+			throw unauthorized();
 		}
 
-		const user = users[0];
+		if (shouldRenewSession(claim.payload)) {
+			setSessionCookie(event, generateSessionToken(user.id, user.session_version));
+		}
 
 		// Return type-safe response
 		const response = new UserProfileResponse({

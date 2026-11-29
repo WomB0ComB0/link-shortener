@@ -247,7 +247,8 @@
 
 <script lang="ts" setup>
 import { computed, ref } from "vue";
-import { useAuth, useFetcher } from "../composables";
+import { type AuthUser, useAuth, useFetcher } from "../composables";
+import { PAGE_CARDS } from "../constants/page-cards";
 
 const { post: fetchPost, FetcherError } = useFetcher();
 const { setSession } = useAuth();
@@ -262,7 +263,7 @@ const displayName = ref("");
 const showPassword = ref(false);
 
 const passwordRules = computed(() => [
-	{ label: "8+ chars", met: password.value.length >= 8 },
+	{ label: "12+ chars", met: password.value.length >= 12 },
 	{ label: "Uppercase", met: /[A-Z]/.test(password.value) },
 	{ label: "Lowercase", met: /[a-z]/.test(password.value) },
 	{ label: "Number", met: /\d/.test(password.value) },
@@ -273,32 +274,41 @@ function toggleMode() {
 	error.value = "";
 }
 
+const REQUEST_OPTIONS = { retries: 1, timeout: 10000 } as const;
+
 async function handleSubmit() {
 	loading.value = true;
 	error.value = "";
+	const registering = !isLogin.value;
 
 	try {
-		const endpoint = isLogin.value ? "/api/auth/login" : "/api/auth/register";
+		// Registration answers the same way whether or not the email is taken and never
+		// signs in, so sign in with the same credentials afterwards
+		if (registering) {
+			await fetchPost(
+				"/api/auth/register",
+				{
+					email: email.value,
+					password: password.value,
+					displayName: displayName.value || undefined,
+				},
+				REQUEST_OPTIONS,
+			);
+		}
 
-		const response = await fetchPost<{ user: any; token: string }>(
-			endpoint,
-			isLogin.value
-				? { email: email.value, password: password.value }
-				: {
-						email: email.value,
-						password: password.value,
-						displayName: displayName.value || undefined,
-					},
-			{
-				retries: 1,
-				timeout: 10000,
-			},
+		const response = await fetchPost<{ user: AuthUser }>(
+			"/api/auth/login",
+			{ email: email.value, password: password.value },
+			REQUEST_OPTIONS,
 		);
 
 		setSession(response.user);
 		router.push("/dashboard");
 	} catch (err: any) {
-		if (err instanceof FetcherError) {
+		if (registering && err instanceof FetcherError && err.status === 401) {
+			error.value =
+				"We could not sign you in with these details. If you already have an account, sign in with its password.";
+		} else if (err instanceof FetcherError) {
 			const data = err.responseData as Record<string, unknown> | undefined;
 			error.value =
 				err.message ||
@@ -313,9 +323,7 @@ async function handleSubmit() {
 }
 
 usePageSeo({
-	title: "Sign In",
-	description:
-		"Sign in or create an account to manage short links, custom aliases, and API keys.",
+	...PAGE_CARDS.auth,
 	path: "/auth",
 });
 </script>

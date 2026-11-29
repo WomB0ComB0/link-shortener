@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { executeQuery, getUserIdFromHeaders } = vi.hoisted(() => ({
+const { executeQuery } = vi.hoisted(() => ({
 	executeQuery: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
 }));
 
 vi.mock("h3", () => ({
@@ -11,22 +10,30 @@ vi.mock("h3", () => ({
 		Object.assign(new Error(String(input.message)), input),
 }));
 vi.mock("../../utils/graphql", () => ({ executeQuery }));
-// Only the session lookup is exposed: API keys are verified by the 04-auth middleware
-vi.mock("../../utils/auth", () => ({ getUserIdFromHeaders }));
 
+import { resetSchemaCompat } from "../../utils/schema-compat";
 import myLinksHandler from "./me.get";
+
+const USER_EVENT = { context: { user: { id: "user-id" } } } as never;
 
 describe("user links endpoint", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		resetSchemaCompat();
 	});
 
-	it("requires authentication", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce(null);
-
+	it("requires a user verified by the auth middleware", async () => {
 		await expect(myLinksHandler({} as never)).rejects.toMatchObject({
 			statusCode: 401,
 		});
+		// Credentials on the request itself are never read here
+		await expect(
+			myLinksHandler({
+				context: {},
+				node: { req: { headers: { cookie: "links_session=signed.but-revoked" } } },
+			} as never),
+		).rejects.toMatchObject({ statusCode: 401 });
+		expect(executeQuery).not.toHaveBeenCalled();
 	});
 
 	it("uses the user that the auth middleware verified from an API key", async () => {
@@ -38,14 +45,12 @@ describe("user links endpoint", () => {
 		await expect(
 			myLinksHandler({ context: { user: { id: "key-owner" } } } as never),
 		).resolves.toEqual([]);
-		expect(getUserIdFromHeaders).not.toHaveBeenCalled();
 		expect(executeQuery).toHaveBeenCalledWith(expect.any(String), {
 			userId: "key-owner",
 		});
 	});
 
 	it("maps links and click totals", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce("user-id");
 		executeQuery.mockResolvedValueOnce({
 			data: {
 				short_links: [
@@ -64,7 +69,7 @@ describe("user links endpoint", () => {
 			error: null,
 		});
 
-		await expect(myLinksHandler({} as never)).resolves.toEqual([
+		await expect(myLinksHandler(USER_EVENT)).resolves.toEqual([
 			{
 				id: "link-id",
 				shortUrl: "abc123",
@@ -72,6 +77,7 @@ describe("user links endpoint", () => {
 				customAlias: "example",
 				createdAt: "2026-01-01T00:00:00.000Z",
 				isActive: true,
+				isPublic: false,
 				expiresAt: null,
 				totalClicks: 7,
 			},
@@ -79,11 +85,42 @@ describe("user links endpoint", () => {
 	});
 
 	it("surfaces database failures", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce("user-id");
 		executeQuery.mockResolvedValueOnce({ data: null, error: new Error("down") });
 
-		await expect(myLinksHandler({} as never)).rejects.toMatchObject({
+		await expect(myLinksHandler(USER_EVENT)).rejects.toMatchObject({
 			statusCode: 500,
 		});
+	});
+
+	it("lists links as private before migration 007", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			executeQuery
+				.mockResolvedValueOnce({ data: null, error: new Error("[GraphQL] field 'is_public' not found in type: 'short_links'") })
+				.mockResolvedValueOnce({
+					data: {
+						short_links: [
+							{
+								id: "link-id",
+								short_url: "abc123",
+								original_url: "https://example.com",
+								custom_alias: null,
+								created_at: "2026-01-01T00:00:00.000Z",
+								is_active: true,
+								expires_at: null,
+								clicks_aggregate: { aggregate: { count: 2 } },
+							},
+						],
+					},
+					error: null,
+				});
+
+			await expect(myLinksHandler(USER_EVENT)).resolves.toEqual([
+				expect.objectContaining({ id: "link-id", isPublic: false, totalClicks: 2 }),
+			]);
+			expect(executeQuery.mock.calls[1]?.[0]).not.toContain("is_public");
+		} finally {
+			logged.mockRestore();
+		}
 	});
 });

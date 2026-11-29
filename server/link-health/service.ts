@@ -74,10 +74,19 @@ export function createLinkHealthService({
 		[...new Set(await catalog(scope))].slice(0, 500);
 
 	return {
-		async read(scope: LinkHealthScope): Promise<LinkHealthResponse> {
+		/**
+		 * Cached observations for `scope`, limited to `onlyUrls` when given (for
+		 * example one owner's links out of the `all` scope).
+		 */
+		async read(
+			scope: LinkHealthScope,
+			onlyUrls?: readonly string[],
+		): Promise<LinkHealthResponse> {
 			if (!store) return { links: {} };
 			try {
-				const urls = await urlsFor(scope);
+				const urls = onlyUrls
+					? [...new Set(onlyUrls)].slice(0, 500)
+					: await urlsFor(scope);
 				const records = recordsFor(await store.read(scope), urls);
 				const links: Record<string, { status: LinkRecord["status"]; checkedAt: string }> = {};
 				const time = now();

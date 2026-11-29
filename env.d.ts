@@ -17,13 +17,6 @@
 declare global {
 	namespace NodeJS {
 		interface ProcessEnv {
-			NUXT_PUBLIC_FB_API_KEY: string;
-			NUXT_PUBLIC_FB_AUTH_DOMAIN: string;
-			NUXT_PUBLIC_FB_PROJECT_ID: string;
-			NUXT_PUBLIC_FB_STORAGE_BUCKET: string;
-			NUXT_PUBLIC_FB_MESSAGING_SENDER_ID: string;
-			NUXT_PUBLIC_FB_APP_ID: string;
-			NUXT_PUBLIC_FB_MEASUREMENT_ID: string;
 			DATABASE_URL: string;
 			HASURA_GRAPHQL_ENDPOINT: string;
 			HASURA_GRAPHQL_ADMIN_SECRET: string;
@@ -35,9 +28,12 @@ declare global {
 			GOOGLE_SAFE_BROWSING_API_KEY: string;
 			URLHAUS_AUTH_KEY?: string;
 			ADMIN_BYPASS_SECRET: string;
+			HEALTH_METRICS_TOKEN?: string;
+			TRUSTED_PROXY?: "vercel" | "cloudflare" | "traefik" | "none";
 			SECURITY_VERIFICATION_ENABLED: string;
 			SECURITY_CACHE_TTL: string;
 			SECURITY_CHECK_TIMEOUT: string;
+			SECURITY_REQUIRE_SAFE_BROWSING?: string;
 		}
 	}
 }

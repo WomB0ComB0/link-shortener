@@ -38,6 +38,38 @@ describe("link-health service", () => {
 		expect(result.links["https://a.example/"]?.status).toBe("reachable");
 	});
 
+	it("limits read() to the given URLs instead of the catalog", async () => {
+		const now = 1_700_000_000_000;
+		const record = {
+			kind: "reachable",
+			status: "reachable",
+			checkedAt: now - 1000,
+			nextCheckAt: now + 60_000,
+		};
+		const catalog = vi.fn(async () => [
+			"https://mine.example/",
+			"https://someone-else.example/",
+		]);
+		const service = createLinkHealthService({
+			store: {
+				read: vi.fn().mockResolvedValue({
+					"https://mine.example/": record,
+					"https://someone-else.example/": record,
+				}),
+				acquire: vi.fn(),
+				write: vi.fn(),
+			},
+			catalog,
+			probe: vi.fn(),
+			now: () => now,
+		});
+
+		const result = await service.read("all", ["https://mine.example/"]);
+
+		expect(Object.keys(result.links)).toEqual(["https://mine.example/"]);
+		expect(catalog).not.toHaveBeenCalled();
+	});
+
 	it("acquires a fenced lease, prioritizes confirming unconfirmed missing links, and writes back", async () => {
 		let now = 1_700_000_000_000;
 		let persisted: Record<string, unknown> = {

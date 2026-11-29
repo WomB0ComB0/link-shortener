@@ -3,28 +3,28 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const {
 	checkCredentialLockout,
 	getClientIP,
-	getUserIdFromHeaders,
+	resolveSessionUserId,
 	recordCredentialFailure,
-	reserveCredentialAttempt,
+	reserveLoginAttempt,
 	verifyApiKeyFromHeaders,
 } = vi.hoisted(() => ({
 	checkCredentialLockout: vi.fn(),
 	getClientIP: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
+	resolveSessionUserId: vi.fn(),
 	recordCredentialFailure: vi.fn(),
-	reserveCredentialAttempt: vi.fn(),
+	reserveLoginAttempt: vi.fn(),
 	verifyApiKeyFromHeaders: vi.fn(),
 }));
 
 vi.mock("../utils/auth.js", () => ({
-	getUserIdFromHeaders,
+	resolveSessionUserId,
 	verifyApiKeyFromHeaders,
 }));
 vi.mock("../../lib/api-guard", () => ({
 	apiGuard: {
 		checkCredentialLockout,
 		recordCredentialFailure,
-		reserveCredentialAttempt,
+		reserveLoginAttempt,
 	},
 }));
 vi.mock("../../lib/get-ip", () => ({ getClientIP }));
@@ -67,7 +67,7 @@ function protectedEvent(
 describe("authentication middleware", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		getUserIdFromHeaders.mockReturnValue(null);
+		resolveSessionUserId.mockResolvedValue(null);
 		verifyApiKeyFromHeaders.mockResolvedValue(null);
 		getClientIP.mockReturnValue("203.0.113.9");
 		checkCredentialLockout.mockResolvedValue(ALLOW);
@@ -82,7 +82,7 @@ describe("authentication middleware", () => {
 	});
 
 	it("accepts a valid session on /api/keys/* and sets event.context.user", async () => {
-		getUserIdFromHeaders.mockReturnValue("user-id");
+		resolveSessionUserId.mockResolvedValue("user-id");
 		const event: { path: string; context?: { user?: { id: string } } } = {
 			path: "/api/keys/list",
 		};
@@ -91,6 +91,20 @@ describe("authentication middleware", () => {
 		expect(event.context?.user).toEqual({ id: "user-id" });
 		expect(verifyApiKeyFromHeaders).not.toHaveBeenCalled();
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
+	});
+
+	it("treats a revoked or unknown session as signed out", async () => {
+		// resolveSessionUserId checks the token against session_version and answers null
+		resolveSessionUserId.mockResolvedValue(null);
+		const event: { path: string; context?: { user?: { id: string } } } = {
+			path: "/api/keys/list",
+		};
+
+		await expect(authMiddleware(event as never)).rejects.toMatchObject({
+			statusCode: 401,
+		});
+		expect(resolveSessionUserId).toHaveBeenCalledWith(event);
+		expect(event.context?.user).toBeUndefined();
 	});
 
 	it("accepts hashed sk_ API keys on protected link routes without counting a failure", async () => {
@@ -111,17 +125,42 @@ describe("authentication middleware", () => {
 		).rejects.toMatchObject({ statusCode: 401 });
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
 		expect(recordCredentialFailure).not.toHaveBeenCalled();
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
+	});
+
+	it("requires authentication for URL verification", async () => {
+		await expect(
+			authMiddleware(
+				protectedEvent({}, "/api/security/verify?url=https://example.com") as never,
+			),
+		).rejects.toMatchObject({ statusCode: 401 });
+
+		resolveSessionUserId.mockResolvedValueOnce("user-id");
+		const event = protectedEvent({}, "/api/security/verify");
+		await expect(authMiddleware(event as never)).resolves.toBeUndefined();
+		expect(event.context?.user).toEqual({ id: "user-id" });
+	});
+
+	it("protects trailing-slash spellings of protected routes", async () => {
+		for (const path of [
+			"/api/links/create/",
+			"/api/links/update//",
+			"/api/keys/create/",
+		]) {
+			await expect(
+				authMiddleware(protectedEvent({}, path) as never),
+			).rejects.toMatchObject({ statusCode: 401 });
+		}
 	});
 
 	it("accepts a valid session on protected link routes without touching the credential limiter", async () => {
-		getUserIdFromHeaders.mockReturnValue("user-id");
+		resolveSessionUserId.mockResolvedValue("user-id");
 		const event = protectedEvent({});
 
 		await expect(authMiddleware(event as never)).resolves.toBeUndefined();
 		expect(event.context?.user).toEqual({ id: "user-id" });
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -138,7 +177,7 @@ describe("authentication middleware", () => {
 		});
 		expect(event.context?.user).toBeUndefined();
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 		expect(recordCredentialFailure).not.toHaveBeenCalled();
 	});
 
@@ -158,7 +197,7 @@ describe("authentication middleware", () => {
 				expect(event.context?.user).toBeUndefined();
 			}
 			expect(checkCredentialLockout).not.toHaveBeenCalled();
-			expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+			expect(reserveLoginAttempt).not.toHaveBeenCalled();
 			expect(recordCredentialFailure).not.toHaveBeenCalled();
 		},
 	);
@@ -195,7 +234,7 @@ describe("authentication middleware", () => {
 		});
 		expect(wrong.context?.user).toBeUndefined();
 		expect(recordCredentialFailure).toHaveBeenCalledTimes(1);
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 	});
 
 	it("returns 429 to a locked-out client before verifying any credential", async () => {
@@ -282,7 +321,7 @@ describe("authentication middleware", () => {
 			await expect(authMiddleware(event as never)).resolves.toBeUndefined();
 			expect(event.context?.user).toBeUndefined();
 			expect(checkCredentialLockout).not.toHaveBeenCalled();
-			expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+			expect(reserveLoginAttempt).not.toHaveBeenCalled();
 		});
 	});
 
@@ -295,6 +334,6 @@ describe("authentication middleware", () => {
 		).rejects.toMatchObject({ statusCode: 401 });
 		expect(verifyApiKeyFromHeaders).not.toHaveBeenCalled();
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 	});
 });

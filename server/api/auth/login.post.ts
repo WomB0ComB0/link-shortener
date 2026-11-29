@@ -18,21 +18,50 @@
  * User login endpoint
  * POST /api/auth/login
  * Type-safe with Effect Schema
+ *
+ * Every attempt is charged up front to the failed-login budgets of the client IP
+ * (`login`, separate from the API-key budget), of the account on this client network
+ * (`account`) and of the account overall (`accountCeiling`, a higher cap with a short
+ * window), and given back only when the password is right. Once any budget is spent
+ * the answer is `429` without checking the password. The account is keyed by a hash
+ * of the email, so guessing from one network never locks the owner out elsewhere.
  */
 
 import { createError, defineEventHandler, readBody } from "h3";
+import { apiGuard } from "../../../lib/api-guard";
+import { getClientIP } from "../../../lib/get-ip";
 import { GET_USER_BY_EMAIL_WITH_PASSWORD } from "../../../lib/graphql/operations";
 import { AuthResponse, LoginRequest } from "../../../server/schemas/index";
 import {
 	generateSessionToken,
+	loginAccountKey,
 	setSessionCookie,
 	verifyPassword,
 } from "../../utils/auth";
 import { executeQuery } from "../../utils/graphql";
+import { rateLimitExceeded } from "../../utils/rate-limit-response";
+import { withOptionalColumn, withoutLines } from "../../utils/schema-compat";
 
 // Constant dummy scrypt hash used when an email does not exist so response timing matches
 const DUMMY_PASSWORD_HASH =
 	"scrypt$000102030405060708090a0b0c0d0e0f$" + "0".repeat(128);
+
+// Before migration 006 there is no session_version; tokens then carry version 0
+const LEGACY_LOGIN_QUERY = withoutLines(GET_USER_BY_EMAIL_WITH_PASSWORD, [
+	"session_version",
+]);
+
+interface LoginUserRows {
+	users: Array<{
+		id: string;
+		email: string;
+		display_name: string | null;
+		photo_url: string | null;
+		password_hash: string;
+		session_version?: number;
+		created_at: string;
+	}>;
+}
 
 export default defineEventHandler(async (event) => {
 	const body = await readBody(event);
@@ -50,40 +79,50 @@ export default defineEventHandler(async (event) => {
 	}
 
 	const { email, password } = validatedBody;
+	const normalizedEmail = email.toLowerCase();
+
+	const reservation = await apiGuard.reserveLoginAttempt(
+		getClientIP(event),
+		{ accountKey: loginAccountKey(normalizedEmail) },
+	);
+	if (reservation.verdict.kind === "limit") {
+		throw rateLimitExceeded(event, reservation.verdict);
+	}
 
 	try {
 		// Get user by email with password hash
-		const { data, error: queryError } = await executeQuery<{
-			users: Array<{
-				id: string;
-				email: string;
-				display_name: string | null;
-				photo_url: string | null;
-				password_hash: string;
-				created_at: string;
-			}>;
-		}>(GET_USER_BY_EMAIL_WITH_PASSWORD, { email: email.toLowerCase() });
+		const { data, error: queryError } = await withOptionalColumn(
+			"users.session_version",
+			() =>
+				executeQuery<LoginUserRows>(GET_USER_BY_EMAIL_WITH_PASSWORD, {
+					email: normalizedEmail,
+				}),
+			() =>
+				executeQuery<LoginUserRows>(LEGACY_LOGIN_QUERY, {
+					email: normalizedEmail,
+				}),
+		);
 
 		if (queryError) {
 			console.error("GraphQL query error:", queryError);
+			// A server fault is not a failed guess
+			await reservation.release();
 			throw createError({
 				statusCode: 500,
 				statusMessage: "Failed to authenticate user",
 			});
 		}
 
-		const users = data?.users || [];
+		const user = data?.users?.[0];
 
 		// Check if user exists (run dummy scrypt verification to prevent timing enumeration)
-		if (users.length === 0) {
+		if (!user) {
 			verifyPassword(password, DUMMY_PASSWORD_HASH);
 			throw createError({
 				statusCode: 401,
 				statusMessage: "Invalid email or password",
 			});
 		}
-
-		const user = users[0];
 
 		// Verify password
 		const isPasswordValid = await verifyPassword(password, user.password_hash);
@@ -95,8 +134,11 @@ export default defineEventHandler(async (event) => {
 			});
 		}
 
-		// Generate session token and set HttpOnly cookie
-		const token = generateSessionToken(user.id);
+		// Right password: give the reserved attempt back
+		await reservation.release();
+
+		// The token travels only in the HttpOnly cookie, bound to the session version
+		const token = generateSessionToken(user.id, user.session_version ?? 0);
 		setSessionCookie(event, token);
 
 		// Return type-safe response
@@ -108,7 +150,6 @@ export default defineEventHandler(async (event) => {
 				photoUrl: user.photo_url ?? null,
 				createdAt: new Date(user.created_at),
 			},
-			token,
 		});
 
 		return response;
@@ -118,6 +159,7 @@ export default defineEventHandler(async (event) => {
 		}
 
 		console.error("Login error:", error);
+		await reservation.release();
 		throw createError({
 			statusCode: 500,
 			statusMessage: "Failed to login",

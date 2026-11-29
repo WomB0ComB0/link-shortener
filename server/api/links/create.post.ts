@@ -30,14 +30,20 @@ import {
 } from "../../../server/schemas/index";
 import {
 	type LinkVerificationResult,
+	SAFE_BROWSING_UNAVAILABLE,
 	verifyLink,
 } from "../../../server/security/verification-pipeline";
 import { executeMutation } from "../../../server/utils/graphql";
 import {
 	generateShortCode,
+	isUniqueViolationError,
 	normalizeDestinationUrl,
 } from "../../../server/utils/helpers";
 import { requireUserId } from "../../../server/utils/require-user";
+import {
+	withOptionalColumn,
+	withoutLines,
+} from "../../../server/utils/schema-compat";
 import { validateAsync } from "../../../server/utils/validation";
 
 interface CreatedShortLinkRow {
@@ -45,19 +51,16 @@ interface CreatedShortLinkRow {
 	readonly original_url: string;
 	readonly short_url: string;
 	readonly custom_alias: string | null;
+	readonly is_public?: boolean;
 	readonly created_at: string;
 }
 
-function isUniqueViolationError(error: Error | null): boolean {
-	if (!error) return false;
-	const msg = error.message.toLowerCase();
-	return (
-		msg.includes("uniqueness violation") ||
-		msg.includes("unique constraint") ||
-		msg.includes("duplicate key") ||
-		msg.includes("23505")
-	);
-}
+// Before migration 007 there is no is_public: links are then created private
+const CREATE_SHORT_LINK_LEGACY = withoutLines(CREATE_SHORT_LINK, [
+	"$isPublic: Boolean!",
+	"is_public: $isPublic",
+	"is_public",
+]);
 
 function isValidAdminBypass(event: Parameters<typeof getHeader>[0]): boolean {
 	const configuredSecret = process.env.ADMIN_BYPASS_SECRET?.trim();
@@ -82,8 +85,12 @@ function isValidAdminBypass(event: Parameters<typeof getHeader>[0]): boolean {
 }
 
 function summarizeVerification(verification: LinkVerificationResult) {
+	const degradedChecks = verification.summary.degradedChecks ?? [];
+	const safeBrowsingSkipped = degradedChecks.includes(SAFE_BROWSING_UNAVAILABLE);
 	return {
 		isVerified: verification.isVerified,
+		// Checks that could not answer; the link passed on the remaining ones
+		degradedChecks,
 		overallRisk: verification.overallRisk,
 		riskScore: verification.riskScore,
 		securityGrade: verification.checks.httpSecurityCheck?.securityGrade ?? "N/A",
@@ -116,8 +123,9 @@ function summarizeVerification(verification: LinkVerificationResult) {
 			malware: {
 				passed:
 					(verification.checks.malwareCheck?.threats?.length ?? 0) === 0 &&
-					(process.env.SECURITY_REQUIRE_SAFE_BROWSING !== "true" ||
+					(safeBrowsingSkipped ||
 						(verification.checks.malwareCheck?.errors?.length ?? 0) === 0),
+				degraded: safeBrowsingSkipped,
 				warnings:
 					(verification.checks.malwareCheck?.warnings?.length ?? 0) +
 					(verification.checks.malwareCheck?.errors?.length ?? 0),
@@ -149,6 +157,8 @@ export default defineEventHandler(async (event) => {
 	const validatedBody = await validateAsync(CreateShortLinkRequest, rawBody);
 
 	const { customAlias, expiresAt } = validatedBody;
+	// Private unless the owner opts in to the public feed
+	const isPublic = validatedBody.isPublic === true;
 	const originalUrl = normalizeDestinationUrl(validatedBody.originalUrl);
 
 	// Prevent shadowing app routes and "_"/"." framework paths (e.g. /__nuxt_error)
@@ -243,15 +253,20 @@ export default defineEventHandler(async (event) => {
 
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 		const shortUrl = customAlias || generateShortCode();
-		const { data: result, error: mutationError } = await executeMutation<{
-			insert_short_links_one: CreatedShortLinkRow;
-		}>(CREATE_SHORT_LINK, {
+		const variables = {
 			originalUrl,
 			shortUrl,
 			customAlias: customAlias || null,
 			userId,
 			expiresAt: expiresAt ? expiresAt.toISOString() : null,
-		});
+		};
+		type Inserted = { insert_short_links_one: CreatedShortLinkRow };
+		const { data: result, error: mutationError } = await withOptionalColumn(
+			"short_links.is_public",
+			() =>
+				executeMutation<Inserted>(CREATE_SHORT_LINK, { ...variables, isPublic }),
+			() => executeMutation<Inserted>(CREATE_SHORT_LINK_LEGACY, variables),
+		);
 
 		if (!mutationError && result?.insert_short_links_one) {
 			createdLink = result.insert_short_links_one;
@@ -309,6 +324,7 @@ export default defineEventHandler(async (event) => {
 		shortUrl: createdLink.short_url,
 		customAlias: createdLink.custom_alias || undefined,
 		createdAt: new Date(createdLink.created_at),
+		isPublic: createdLink.is_public === true,
 	});
 
 	const encodedResponse = encodeSync(CreateShortLinkResponse)(response);

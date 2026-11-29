@@ -35,7 +35,14 @@ import { verifyLink } from "../../../server/security/verification-pipeline";
 import { executeMutation, executeQuery } from "../../../server/utils/graphql";
 import { normalizeDestinationUrl } from "../../../server/utils/helpers";
 import { requireUserId } from "../../../server/utils/require-user";
+import {
+	withOptionalColumn,
+	withoutLines,
+} from "../../../server/utils/schema-compat";
 import { validateAsync } from "../../../server/utils/validation";
+
+// Before migration 007 there is no is_public: other fields can still be updated
+const UPDATE_SHORT_LINK_LEGACY = withoutLines(UPDATE_SHORT_LINK, ["is_public"]);
 
 interface ShortLinkRow {
 	readonly id: string;
@@ -44,6 +51,7 @@ interface ShortLinkRow {
 	readonly original_url: string;
 	readonly custom_alias: string | null;
 	readonly is_active: boolean;
+	readonly is_public?: boolean;
 	readonly expires_at: string | null;
 	readonly created_at: string;
 }
@@ -84,6 +92,8 @@ export default defineEventHandler(async (event) => {
 	}
 
 	const changes: Record<string, unknown> = {};
+	// Checks that could not answer while re-verifying (the link passed on the rest)
+	let degradedChecks: readonly string[] = [];
 
 	if (body.originalUrl !== undefined) {
 		const normalized = normalizeDestinationUrl(body.originalUrl);
@@ -106,6 +116,7 @@ export default defineEventHandler(async (event) => {
 			});
 		}
 		changes.original_url = normalized;
+		degradedChecks = verification.summary.degradedChecks ?? [];
 	}
 
 	if (body.isActive !== undefined) {
@@ -116,21 +127,44 @@ export default defineEventHandler(async (event) => {
 		changes.expires_at = body.expiresAt ? body.expiresAt.toISOString() : null;
 	}
 
+	if (body.isPublic !== undefined) {
+		changes.is_public = body.isPublic;
+	}
+
 	if (Object.keys(changes).length === 0) {
 		throw createError({
 			statusCode: 400,
 			statusMessage: "Bad Request",
-			message: "Provide at least one field to update (originalUrl, isActive, expiresAt)",
+			message:
+				"Provide at least one field to update (originalUrl, isActive, expiresAt, isPublic)",
 		});
 	}
 
 	// Write DB first, then invalidate cache keys
-	const { data: updatedData, error: updateError } = await executeMutation<{
-		update_short_links_by_pk: ShortLinkRow | null;
-	}>(UPDATE_SHORT_LINK, {
-		id: body.id,
-		changes,
-	});
+	type Updated = { update_short_links_by_pk: ShortLinkRow | null };
+	const variables = { id: body.id, changes };
+	const listingRequested = "is_public" in changes;
+	const {
+		data: updatedData,
+		error: updateError,
+		legacyUsed,
+	} = await withOptionalColumn(
+		"short_links.is_public",
+		() => executeMutation<Updated>(UPDATE_SHORT_LINK, variables),
+		async () =>
+			listingRequested
+				? { data: null, error: null }
+				: executeMutation<Updated>(UPDATE_SHORT_LINK_LEGACY, variables),
+	);
+
+	if (legacyUsed && listingRequested) {
+		throw createError({
+			statusCode: 503,
+			statusMessage: "Service Unavailable",
+			message:
+				"Listing links publicly is not available yet: the database needs an update",
+		});
+	}
 
 	if (updateError || !updatedData?.update_short_links_by_pk) {
 		throw createError({
@@ -156,7 +190,9 @@ export default defineEventHandler(async (event) => {
 		originalUrl: updated.original_url,
 		customAlias: updated.custom_alias ?? undefined,
 		isActive: updated.is_active,
+		isPublic: updated.is_public === true,
 		expiresAt: updated.expires_at ?? undefined,
 		createdAt: updated.created_at,
+		...(degradedChecks.length > 0 ? { degradedChecks } : {}),
 	};
 });

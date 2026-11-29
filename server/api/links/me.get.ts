@@ -16,8 +16,11 @@
 
 import { createError, defineEventHandler } from "h3";
 import { GET_USER_LINKS } from "../../../lib/graphql/operations";
-import { getUserIdFromHeaders } from "../../../server/utils/auth";
 import { executeQuery } from "../../../server/utils/graphql";
+import {
+	withOptionalColumn,
+	withoutLines,
+} from "../../../server/utils/schema-compat";
 
 const GET_USER_LINKS_FLAT = `
   query GetUserLinksFlat($userId: uuid!) {
@@ -31,10 +34,28 @@ const GET_USER_LINKS_FLAT = `
       custom_alias
       created_at
       is_active
+      is_public
       expires_at
     }
   }
 `;
+
+// Before migration 007 there is no is_public: every link then reads as private
+const GET_USER_LINKS_LEGACY = withoutLines(GET_USER_LINKS, ["is_public"]);
+const GET_USER_LINKS_FLAT_LEGACY = withoutLines(GET_USER_LINKS_FLAT, [
+	"is_public",
+]);
+
+interface UserLinkRow {
+	id: string;
+	short_url: string;
+	original_url: string;
+	custom_alias: string | null;
+	created_at: string;
+	is_active: boolean;
+	is_public?: boolean;
+	expires_at: string | null;
+}
 
 const GET_CLICKS_FOR_LINKS = `
   query GetClicksForLinks($ids: [uuid!]!) {
@@ -48,9 +69,9 @@ const isMissingRelationshipError = (error: unknown): boolean =>
 	error instanceof Error && error.message.includes("clicks_aggregate");
 
 export default defineEventHandler(async (event) => {
-	// Session cookie/Bearer, or an sk_ API key already verified by the 04-auth middleware
-	// (which counts wrong keys); this handler never looks API keys up itself
-	const userId = event.context?.user?.id ?? getUserIdFromHeaders(event);
+	// Set by the 04-auth middleware for a current session or a verified sk_ API key
+	// (it counts wrong keys); this handler never reads credentials itself
+	const userId = event.context?.user?.id;
 
 	if (!userId) {
 		throw createError({
@@ -60,22 +81,16 @@ export default defineEventHandler(async (event) => {
 		});
 	}
 
-	const { data, error } = await executeQuery<{
-		short_links: Array<{
-			id: string;
-			short_url: string;
-			original_url: string;
-			custom_alias: string | null;
-			created_at: string;
-			is_active: boolean;
-			expires_at: string | null;
-			clicks_aggregate: {
-				aggregate: {
-					count: number;
-				};
-			};
-		}>;
-	}>(GET_USER_LINKS, { userId });
+	type LinksWithCounts = {
+		short_links: Array<
+			UserLinkRow & { clicks_aggregate: { aggregate: { count: number } } }
+		>;
+	};
+	const { data, error } = await withOptionalColumn(
+		"short_links.is_public",
+		() => executeQuery<LinksWithCounts>(GET_USER_LINKS, { userId }),
+		() => executeQuery<LinksWithCounts>(GET_USER_LINKS_LEGACY, { userId }),
+	);
 
 	if (!error && data) {
 		return data.short_links.map((link) => ({
@@ -85,6 +100,7 @@ export default defineEventHandler(async (event) => {
 			customAlias: link.custom_alias,
 			createdAt: link.created_at,
 			isActive: link.is_active,
+			isPublic: link.is_public === true,
 			expiresAt: link.expires_at,
 			totalClicks: link.clicks_aggregate.aggregate.count,
 		}));
@@ -98,17 +114,12 @@ export default defineEventHandler(async (event) => {
 		});
 	}
 
-	const { data: flatData, error: flatError } = await executeQuery<{
-		short_links: Array<{
-			id: string;
-			short_url: string;
-			original_url: string;
-			custom_alias: string | null;
-			created_at: string;
-			is_active: boolean;
-			expires_at: string | null;
-		}>;
-	}>(GET_USER_LINKS_FLAT, { userId });
+	type FlatLinks = { short_links: UserLinkRow[] };
+	const { data: flatData, error: flatError } = await withOptionalColumn(
+		"short_links.is_public",
+		() => executeQuery<FlatLinks>(GET_USER_LINKS_FLAT, { userId }),
+		() => executeQuery<FlatLinks>(GET_USER_LINKS_FLAT_LEGACY, { userId }),
+	);
 
 	if (flatError || !flatData) {
 		throw createError({
@@ -137,6 +148,7 @@ export default defineEventHandler(async (event) => {
 		customAlias: link.custom_alias,
 		createdAt: link.created_at,
 		isActive: link.is_active,
+		isPublic: link.is_public === true,
 		expiresAt: link.expires_at,
 		totalClicks: counts.get(link.id) ?? 0,
 	}));

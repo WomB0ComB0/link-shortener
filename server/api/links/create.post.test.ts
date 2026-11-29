@@ -3,14 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const {
 	getHeader,
 	readBody,
-	getUserIdFromHeaders,
 	verifyLink,
 	executeMutation,
 	invalidateRedirectCache,
 } = vi.hoisted(() => ({
 	getHeader: vi.fn(),
 	readBody: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
 	verifyLink: vi.fn(),
 	executeMutation: vi.fn(),
 	invalidateRedirectCache: vi.fn().mockResolvedValue(undefined),
@@ -23,9 +21,9 @@ vi.mock("h3", () => ({
 	getHeader,
 	readBody,
 }));
-vi.mock("../../../server/utils/auth", () => ({ getUserIdFromHeaders }));
 vi.mock("../../../server/security/verification-pipeline", () => ({
 	verifyLink,
+	SAFE_BROWSING_UNAVAILABLE: "safe-browsing",
 }));
 vi.mock("../../../server/utils/graphql", () => ({
 	executeMutation,
@@ -35,10 +33,15 @@ vi.mock("../../../server/cache/redirect-cache", () => ({
 }));
 
 import { metrics } from "../../../server/observability/metrics";
+import { resetSchemaCompat } from "../../../server/utils/schema-compat";
 import createLinkHandler from "./create.post";
 
-function makeEvent() {
-	return { context: {}, node: { req: { headers: {} } } } as never;
+/** A request the auth middleware accepted for `userId` (none when `null`). */
+function makeEvent(userId: string | null = "user-123") {
+	return {
+		context: userId ? { user: { id: userId } } : {},
+		node: { req: { headers: {} } },
+	} as never;
 }
 
 function safeVerification(url = "https://example.com/page") {
@@ -68,14 +71,13 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 	beforeEach(() => {
 		getHeader.mockReset();
 		readBody.mockReset();
-		getUserIdFromHeaders.mockReset();
 		verifyLink.mockReset();
 		executeMutation.mockReset();
 		invalidateRedirectCache.mockClear();
 		metrics.reset();
+		resetSchemaCompat();
 		delete process.env.ADMIN_BYPASS_SECRET;
 
-		getUserIdFromHeaders.mockReturnValue("user-123");
 		readBody.mockResolvedValue({
 			originalUrl: "https://example.com/page",
 			customAlias: "my-alias",
@@ -177,9 +179,7 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 	});
 
 	it("rejects requests without an authenticated user before doing any work", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce(null);
-
-		await expect(createLinkHandler(makeEvent())).rejects.toMatchObject({
+		await expect(createLinkHandler(makeEvent(null))).rejects.toMatchObject({
 			statusCode: 401,
 		});
 		expect(readBody).not.toHaveBeenCalled();
@@ -255,15 +255,98 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 			error: null,
 		});
 
-		await createLinkHandler(makeEvent());
+		const created = await createLinkHandler(makeEvent());
 
 		expect(executeMutation).toHaveBeenCalledWith(
 			expect.any(String),
 			expect.objectContaining({
 				userId: "user-123",
 				originalUrl: "https://example.com/page",
+				// Private unless the owner opts in
+				isPublic: false,
 			}),
 		);
+		expect(created).toMatchObject({ isPublic: false });
+	});
+
+	it("lists a link on the public feed only when the owner opts in", async () => {
+		readBody.mockResolvedValueOnce({
+			originalUrl: "https://example.com/page",
+			customAlias: "showcase",
+			isPublic: true,
+		});
+		verifyLink.mockResolvedValueOnce(safeVerification());
+		executeMutation.mockResolvedValueOnce({
+			data: {
+				insert_short_links_one: {
+					id: "550e8400-e29b-41d4-a716-446655440002",
+					original_url: "https://example.com/page",
+					short_url: "showcase",
+					custom_alias: "showcase",
+					is_public: true,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		const created = await createLinkHandler(makeEvent());
+
+		expect(executeMutation).toHaveBeenCalledWith(
+			expect.any(String),
+			expect.objectContaining({ isPublic: true }),
+		);
+		expect(created).toMatchObject({ isPublic: true });
+	});
+
+	it("creates the link with a degraded flag when Safe Browsing could not answer", async () => {
+		const verification = safeVerification();
+		verifyLink.mockResolvedValueOnce({
+			...verification,
+			checks: {
+				...verification.checks,
+				malwareCheck: {
+					isSafe: false,
+					threats: [],
+					errors: ["Safe Browsing API rate limit exceeded"],
+					warnings: [],
+				},
+			},
+			summary: { ...verification.summary, degradedChecks: ["safe-browsing"] },
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: {
+				insert_short_links_one: {
+					id: "550e8400-e29b-41d4-a716-446655440003",
+					original_url: "https://example.com/page",
+					short_url: "my-alias",
+					custom_alias: "my-alias",
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		const created = await createLinkHandler(makeEvent());
+
+		expect(created).toMatchObject({
+			verification: {
+				degradedChecks: ["safe-browsing"],
+				checks: { malware: { passed: true, degraded: true, warnings: 1 } },
+			},
+		});
+	});
+
+	it("rejects a non-boolean isPublic", async () => {
+		readBody.mockResolvedValueOnce({
+			originalUrl: "https://example.com/page",
+			isPublic: "yes",
+		});
+
+		await expect(createLinkHandler(makeEvent())).rejects.toMatchObject({
+			statusCode: 400,
+		});
+		expect(executeMutation).not.toHaveBeenCalled();
 	});
 
 	it("retries atomically on random code UNIQUE collisions and returns 409 on custom alias conflicts", async () => {
@@ -311,5 +394,47 @@ describe("POST /api/links/create strict security & atomic insert enforcement", (
 			statusMessage: "Conflict",
 		});
 		expect(executeMutation).toHaveBeenCalledTimes(1);
+	});
+
+	it("creates the link as private before migration 007", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+		try {
+			readBody.mockResolvedValueOnce({
+				originalUrl: "https://example.com/page",
+				customAlias: "early",
+				isPublic: true,
+			});
+			verifyLink.mockResolvedValueOnce(safeVerification());
+			executeMutation
+				.mockResolvedValueOnce({
+					data: null,
+					error: new Error(
+						"[GraphQL] field 'is_public' not found in type: 'short_links_insert_input'",
+					),
+				})
+				.mockResolvedValueOnce({
+					data: {
+						insert_short_links_one: {
+							id: "550e8400-e29b-41d4-a716-446655440004",
+							original_url: "https://example.com/page",
+							short_url: "early",
+							custom_alias: "early",
+							created_at: "2026-01-01T00:00:00.000Z",
+						},
+					},
+					error: null,
+				});
+
+			const created = await createLinkHandler(makeEvent());
+
+			expect(created).toMatchObject({ shortUrl: "early", isPublic: false });
+			const [legacyMutation, legacyVariables] = executeMutation.mock
+				.calls[1] as [string, Record<string, unknown>];
+			expect(legacyMutation).not.toContain("is_public");
+			expect(legacyMutation).not.toContain("$isPublic");
+			expect(legacyVariables).not.toHaveProperty("isPublic");
+		} finally {
+			logged.mockRestore();
+		}
 	});
 });

@@ -17,6 +17,11 @@
 /**
  * Authentication utilities for user sessions (HttpOnly cookie + Bearer),
  * scrypt password hashing, and hashed `sk_` API key verification.
+ *
+ * Session tokens are HMAC-signed and carry the user's `session_version` at sign-in.
+ * `resolveSessionUserId` checks that version against the database, so bumping it
+ * (logout, `revokeUserSessions`) revokes every outstanding token of that user, and
+ * tokens of deleted users stop working at once.
  */
 
 import {
@@ -35,11 +40,20 @@ import {
 	PasswordSchema,
 	SessionTokenPayload,
 } from "../schemas/index";
+import { bearerToken } from "./bearer-token";
 import { executeMutation, executeQuery } from "./graphql";
 import { hashApiKey } from "./helpers";
+import {
+	isMissingColumnError,
+	reportMissingColumn,
+	withOptionalColumn,
+} from "./schema-compat";
 
-export const SESSION_COOKIE_NAME = "links_session";
-const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60; // 7 days
+const SESSION_COOKIE_BASE_NAME = "links_session";
+/** Lifetime of a session token; active sessions are renewed (see `shouldRenewSession`). */
+export const SESSION_MAX_AGE_SECONDS = 3 * 24 * 60 * 60; // 3 days
+/** Age after which `/api/auth/me` re-issues the session token (sliding expiry). */
+export const SESSION_RENEW_AFTER_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 const SCRYPT_KEY_LENGTH = 64;
 const SCRYPT_SALT_BYTES = 16;
@@ -54,6 +68,36 @@ const LOOKUP_API_KEY_BY_HASH = `
       id
       user_id
       expires_at
+    }
+  }
+`;
+
+const GET_USER_SESSION_VERSION = `
+  query GetUserSessionVersion($userId: uuid!) {
+    users_by_pk(id: $userId) {
+      session_version
+    }
+  }
+`;
+
+// Before migration 006 there is no session_version: an existing user is at version 0
+const GET_USER_EXISTS = `
+  query GetUserExists($userId: uuid!) {
+    users_by_pk(id: $userId) {
+      id
+    }
+  }
+`;
+
+// Conditional on the version the token carries, so a stale token cannot keep
+// bumping it and signing the user out again
+const REVOKE_USER_SESSIONS = `
+  mutation RevokeUserSessions($userId: uuid!, $version: Int!) {
+    update_users(
+      where: { id: { _eq: $userId }, session_version: { _eq: $version } }
+      _inc: { session_version: 1 }
+    ) {
+      affected_rows
     }
   }
 `;
@@ -118,13 +162,19 @@ export function verifyPassword(password: string, hash: string): boolean {
 }
 
 /**
- * Generate a signed HMAC-SHA256 session token.
+ * Generate a signed HMAC-SHA256 session token bound to the user's current
+ * `session_version` (read at sign-in).
  */
-export function generateSessionToken(userId: string): string {
+export function generateSessionToken(
+	userId: string,
+	sessionVersion: number,
+): string {
+	const now = Date.now();
 	const payload = new SessionTokenPayload({
 		userId,
-		iat: Date.now(),
-		exp: Date.now() + SESSION_MAX_AGE_SECONDS * 1000,
+		ver: sessionVersion,
+		iat: now,
+		exp: now + SESSION_MAX_AGE_SECONDS * 1000,
 	});
 
 	const encodedPayload = Buffer.from(JSON.stringify(payload)).toString(
@@ -182,6 +232,18 @@ export function verifySessionToken(token: string): SessionTokenPayload | null {
 	}
 }
 
+/**
+ * Rate-limit key for password attempts on one account: a keyed hash of the
+ * normalized email, so Redis keys never hold the address and cannot be reversed
+ * with a dictionary of emails.
+ */
+export function loginAccountKey(email: string): string {
+	return createHmac("sha256", getSessionTokenSecret())
+		.update(`login-account:${email.trim().toLowerCase()}`)
+		.digest("hex")
+		.slice(0, 32);
+}
+
 function getSessionTokenSecret(): string {
 	const secret = useRuntimeConfig().JWT_SECRET || process.env.JWT_SECRET;
 	if (!secret) {
@@ -190,13 +252,26 @@ function getSessionTokenSecret(): string {
 	return secret;
 }
 
+const usesSecureCookies = (): boolean => process.env.NODE_ENV === "production";
+
+/**
+ * Session cookie name. In production it carries the `__Host-` prefix, so browsers
+ * accept it only when Secure, host-only and `Path=/`, and a sibling subdomain can
+ * neither plant nor overwrite it. Plain-HTTP dev servers keep the unprefixed name.
+ */
+export function sessionCookieName(): string {
+	return usesSecureCookies()
+		? `__Host-${SESSION_COOKIE_BASE_NAME}`
+		: SESSION_COOKIE_BASE_NAME;
+}
+
 /**
  * Attach the signed session token as an HttpOnly, SameSite=Lax cookie.
  */
 export function setSessionCookie(event: any, token: string): void {
-	setCookie(event, SESSION_COOKIE_NAME, token, {
+	setCookie(event, sessionCookieName(), token, {
 		httpOnly: true,
-		secure: process.env.NODE_ENV === "production",
+		secure: usesSecureCookies(),
 		sameSite: "lax",
 		path: "/",
 		maxAge: SESSION_MAX_AGE_SECONDS,
@@ -207,36 +282,140 @@ export function setSessionCookie(event: any, token: string): void {
  * Clear the HttpOnly session cookie on logout.
  */
 export function clearSessionCookie(event: any): void {
-	deleteCookie(event, SESSION_COOKIE_NAME, {
+	deleteCookie(event, sessionCookieName(), {
 		httpOnly: true,
-		secure: process.env.NODE_ENV === "production",
+		secure: usesSecureCookies(),
 		sameSite: "lax",
 		path: "/",
 	});
 }
 
+export interface SessionClaim {
+	readonly token: string;
+	readonly payload: SessionTokenPayload;
+}
+
 /**
- * Extract a session-authenticated user ID from either:
+ * The validly signed, unexpired session token on the request, from either:
  * 1. `Authorization: Bearer <session-token>` header (programmatic/session clients)
- * 2. `links_session` HttpOnly cookie (browser sessions)
+ * 2. The HttpOnly session cookie (browser sessions; see `sessionCookieName`)
+ *
+ * With a Bearer header the cookie is never read: that header is then the request's
+ * only credential (an `sk_` key is verified elsewhere), because Bearer requests skip
+ * the same-origin check (`server/security/same-origin.ts`).
+ *
+ * Not checked against revocation; authenticate with `resolveSessionUserId`.
  */
-export function getUserIdFromHeaders(event: any): string | null {
-	const authHeader = getHeader(event, "authorization");
-	if (authHeader?.startsWith("Bearer ")) {
-		const token = authHeader.substring(7).trim();
-		if (token && !token.startsWith("sk_")) {
-			const decoded = verifySessionToken(token);
-			if (decoded?.userId) return decoded.userId;
-		}
+export function readSessionClaim(event: any): SessionClaim | null {
+	const bearer = bearerToken(getHeader(event, "authorization"));
+	if (bearer) {
+		if (bearer.startsWith("sk_")) return null;
+		const payload = verifySessionToken(bearer);
+		return payload ? { token: bearer, payload } : null;
 	}
 
-	const cookieToken = getCookie(event, SESSION_COOKIE_NAME);
+	const cookieToken = getCookie(event, sessionCookieName());
 	if (cookieToken) {
-		const decoded = verifySessionToken(cookieToken);
-		if (decoded?.userId) return decoded.userId;
+		const payload = verifySessionToken(cookieToken);
+		if (payload) return { token: cookieToken, payload };
 	}
 
 	return null;
+}
+
+/**
+ * User ID claimed by a validly signed session token, without the revocation check.
+ * Only for decisions that need no authentication, such as picking a rate-limit
+ * bucket; use `resolveSessionUserId` to authenticate.
+ */
+export function getUserIdFromHeaders(event: any): string | null {
+	return readSessionClaim(event)?.payload.userId ?? null;
+}
+
+/** True when the token was issued for the user's current session version. */
+export function isCurrentSession(
+	payload: SessionTokenPayload,
+	sessionVersion: unknown,
+): boolean {
+	return typeof sessionVersion === "number" && payload.ver === sessionVersion;
+}
+
+/** True when an active session token is old enough to be re-issued. */
+export function shouldRenewSession(
+	payload: SessionTokenPayload,
+	now: number = Date.now(),
+): boolean {
+	return now - payload.iat >= SESSION_RENEW_AFTER_MS;
+}
+
+/**
+ * The session on the request if it is validly signed, unexpired, and not revoked:
+ * its version must still match the user's `session_version`. A missing user, a
+ * revoked token, or a failed lookup all yield `null` (fails closed).
+ */
+export async function resolveSession(
+	event: any,
+): Promise<SessionClaim | null> {
+	const claim = readSessionClaim(event);
+	if (!claim) return null;
+
+	const variables = { userId: claim.payload.userId };
+	const { data, error } = await withOptionalColumn<{
+		users_by_pk: { session_version: number } | null;
+	}>(
+		"users.session_version",
+		() => executeQuery(GET_USER_SESSION_VERSION, variables),
+		async () => {
+			const legacy = await executeQuery<{
+				users_by_pk: { id: string } | null;
+			}>(GET_USER_EXISTS, variables);
+			return {
+				data: legacy.data && {
+					users_by_pk: legacy.data.users_by_pk ? { session_version: 0 } : null,
+				},
+				error: legacy.error,
+			};
+		},
+	);
+
+	if (error) {
+		console.error("Session lookup failed:", error);
+		return null;
+	}
+	const sessionVersion = data?.users_by_pk?.session_version;
+	return isCurrentSession(claim.payload, sessionVersion) ? claim : null;
+}
+
+/** Authenticated session user ID (signature, expiry and revocation checked), or `null`. */
+export async function resolveSessionUserId(event: any): Promise<string | null> {
+	return (await resolveSession(event))?.payload.userId ?? null;
+}
+
+/**
+ * Revoke every session of `userId` issued at `sessionVersion` by bumping the
+ * user's `session_version`. Returns `true` only when a row was bumped: `false`
+ * when the update failed, or when the version had already moved on (the token was
+ * revoked before) or the user is gone.
+ */
+export async function revokeUserSessions(
+	userId: string,
+	sessionVersion: number,
+): Promise<boolean> {
+	const { data, error } = await executeMutation<{
+		update_users: { affected_rows: number } | null;
+	}>(REVOKE_USER_SESSIONS, {
+		userId,
+		version: sessionVersion,
+	});
+	if (isMissingColumnError(error, "users.session_version")) {
+		reportMissingColumn("users.session_version");
+		return false;
+	}
+	if (error) {
+		console.error("Session revocation failed:", error);
+		return false;
+	}
+	return (data?.update_users?.affected_rows ?? 0) > 0;
 }
 
 /**
@@ -292,7 +471,7 @@ export async function resolveAuthenticatedUserId(
 	event: any,
 	options: { allowApiKey?: boolean } = { allowApiKey: true },
 ): Promise<string | null> {
-	const sessionUserId = getUserIdFromHeaders(event);
+	const sessionUserId = await resolveSessionUserId(event);
 	if (sessionUserId) return sessionUserId;
 
 	if (options.allowApiKey !== false) {

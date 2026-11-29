@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-import { onMounted } from "vue";
+import { computed, onMounted } from "vue";
+import { useAuth } from "./use-auth";
 import { useFetcher } from "./use-fetcher";
 
 export type LinkHealthStatus =
@@ -50,43 +51,59 @@ export function normalizeHealthUrl(value: unknown): string | null {
 	}
 }
 
-let inFlight: Promise<void> | null = null;
+type LinkHealthScope = "public" | "all";
+
+const inFlight: Partial<Record<LinkHealthScope, Promise<void>>> = {};
 
 /**
- * Shared client link-health store (one fetch per session across all LinkCards).
+ * Shared client link-health store (one fetch per scope per session across all
+ * LinkCards). Everyone gets the public feed's health; signed-in users also get
+ * their own links (`scope=all`, answered only for the caller's links).
  */
 export function useLinkHealth() {
 	const entries = useState<Record<string, LinkHealthEntry>>(
 		"link_health_entries",
 		() => ({}),
 	);
-	const loaded = useState<boolean>("link_health_loaded", () => false);
+	const loadedScopes = useState<Partial<Record<LinkHealthScope, boolean>>>(
+		"link_health_loaded_scopes",
+		() => ({}),
+	);
+	const { isAuthenticated } = useAuth();
 	const { get: fetchGet } = useFetcher();
 
-	async function load(force = false): Promise<void> {
-		if (!import.meta.client) return;
-		if (loaded.value && !force) return;
-		if (inFlight && !force) return inFlight;
+	function loadScope(scope: LinkHealthScope, force: boolean): Promise<void> {
+		if (loadedScopes.value[scope] && !force) return Promise.resolve();
+		const pending = inFlight[scope];
+		if (pending && !force) return pending;
 
-		inFlight = (async () => {
+		const request = (async () => {
 			try {
 				const res = await fetchGet<{ links?: Record<string, LinkHealthEntry> }>(
 					"/api/links/health",
 					{ retries: 0, timeout: 5000 },
-					{ scope: "public" },
+					{ scope },
 				);
 				if (res && typeof res.links === "object" && res.links !== null) {
-					entries.value = res.links;
+					entries.value = { ...entries.value, ...res.links };
 				}
-				loaded.value = true;
+				loadedScopes.value = { ...loadedScopes.value, [scope]: true };
 			} catch {
 				// Supplementary indicator only: never disrupt link rendering
 			} finally {
-				inFlight = null;
+				inFlight[scope] = undefined;
 			}
 		})();
+		inFlight[scope] = request;
+		return request;
+	}
 
-		return inFlight;
+	async function load(force = false): Promise<void> {
+		if (!import.meta.client) return;
+		const scopes: LinkHealthScope[] = isAuthenticated.value
+			? ["public", "all"]
+			: ["public"];
+		await Promise.all(scopes.map((scope) => loadScope(scope, force)));
 	}
 
 	onMounted(() => {
@@ -105,7 +122,8 @@ export function useLinkHealth() {
 
 	return {
 		entries,
-		loaded,
+		/** True once the public feed's health has loaded. */
+		loaded: computed(() => Boolean(loadedScopes.value.public)),
 		load,
 		getEntry,
 	};

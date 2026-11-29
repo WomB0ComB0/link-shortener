@@ -75,6 +75,7 @@
 
 <script lang="ts" setup>
 import { onMounted, onUnmounted, ref } from "vue";
+import { PAGE_CARDS } from "../constants/page-cards";
 
 const router = useRouter();
 const isOnline = ref(true);
@@ -113,8 +114,7 @@ onUnmounted(() => {
 });
 
 usePageSeo({
-	title: "Offline",
-	description: "You are currently offline.",
+	...PAGE_CARDS.offline,
 	path: "/offline",
 	robots: "noindex,nofollow",
 });

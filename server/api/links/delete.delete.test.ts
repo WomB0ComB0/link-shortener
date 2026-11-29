@@ -3,14 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const {
 	getQuery,
 	readBody,
-	getUserIdFromHeaders,
 	executeQuery,
 	executeMutation,
 	invalidateRedirectCache,
 } = vi.hoisted(() => ({
 	getQuery: vi.fn(),
 	readBody: vi.fn(),
-	getUserIdFromHeaders: vi.fn(),
 	executeQuery: vi.fn(),
 	executeMutation: vi.fn(),
 	invalidateRedirectCache: vi.fn().mockResolvedValue(undefined),
@@ -23,7 +21,6 @@ vi.mock("h3", () => ({
 	getQuery,
 	readBody,
 }));
-vi.mock("../../../server/utils/auth", () => ({ getUserIdFromHeaders }));
 vi.mock("../../../server/utils/graphql", () => ({
 	executeQuery,
 	executeMutation,
@@ -40,7 +37,6 @@ describe("DELETE /api/links/delete", () => {
 	beforeEach(() => {
 		getQuery.mockReset();
 		readBody.mockReset();
-		getUserIdFromHeaders.mockReset();
 		executeQuery.mockReset();
 		executeMutation.mockReset();
 		invalidateRedirectCache.mockClear();
@@ -82,7 +78,6 @@ describe("DELETE /api/links/delete", () => {
 	});
 
 	it("rejects requests without an authenticated user before loading the link", async () => {
-		getUserIdFromHeaders.mockReturnValueOnce(null);
 		getQuery.mockReturnValueOnce({ id: LINK_ID });
 
 		await expect(deleteHandler({ context: {} } as never)).rejects.toMatchObject({
@@ -90,6 +85,27 @@ describe("DELETE /api/links/delete", () => {
 		});
 		expect(executeQuery).not.toHaveBeenCalled();
 		expect(executeMutation).not.toHaveBeenCalled();
+	});
+
+	it("refuses to delete a link that has no owner", async () => {
+		getQuery.mockReturnValueOnce({ id: LINK_ID });
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: null,
+					short_url: "legacy1",
+					custom_alias: null,
+				},
+			},
+			error: null,
+		});
+
+		await expect(
+			deleteHandler({ context: { user: { id: "any-user" } } } as never),
+		).rejects.toMatchObject({ statusCode: 403 });
+		expect(executeMutation).not.toHaveBeenCalled();
+		expect(invalidateRedirectCache).not.toHaveBeenCalled();
 	});
 
 	it("forbids non-owners from deleting someone else's link", async () => {

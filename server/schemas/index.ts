@@ -101,8 +101,8 @@ export const EmailSchema = pipe(
 );
 
 /**
- * Password Schema - Strong password requirements
- * - At least 8 characters
+ * Password Schema - Strong password requirements (checked on registration only)
+ * - At least 12 characters
  * - At least one uppercase letter
  * - At least one lowercase letter
  * - At least one number
@@ -110,8 +110,8 @@ export const EmailSchema = pipe(
 export const PasswordSchema = pipe(
 	S.String,
 	S.check(
-		S.isMinLength(8, {
-			message: "Password must be at least 8 characters",
+		S.isMinLength(12, {
+			message: "Password must be at least 12 characters",
 		}),
 		S.makeFilter((password) => /[A-Z]/.test(password), {
 			message: "Password must contain at least one uppercase letter",
@@ -125,7 +125,7 @@ export const PasswordSchema = pipe(
 	),
 	S.annotate({
 		description:
-			"A strong password with at least 8 characters, one uppercase, one lowercase, and one number",
+			"A strong password with at least 12 characters, one uppercase, one lowercase, and one number",
 	}),
 );
 
@@ -257,6 +257,8 @@ export class CreateShortLinkRequest extends S.Class<CreateShortLinkRequest>(
 	customAlias: S.optional(CustomAliasSchema),
 	userId: S.optional(UUIDSchema),
 	expiresAt: S.optional(S.DateFromString),
+	// Opt in to the public feed; links are private by default
+	isPublic: S.optional(S.Boolean),
 }) {}
 
 // Create Short Link Response
@@ -268,6 +270,7 @@ export class CreateShortLinkResponse extends S.Class<CreateShortLinkResponse>(
 	shortUrl: S.String,
 	customAlias: S.optional(S.String),
 	createdAt: S.DateFromString,
+	isPublic: S.optional(S.Boolean),
 }) {}
 
 // Update Short Link Request
@@ -278,6 +281,7 @@ export class UpdateShortLinkRequest extends S.Class<UpdateShortLinkRequest>(
 	originalUrl: S.optional(UrlSchema),
 	isActive: S.optional(S.Boolean),
 	expiresAt: S.optional(S.NullOr(S.DateFromString)),
+	isPublic: S.optional(S.Boolean),
 }) {}
 
 // Delete Short Link Request
@@ -408,7 +412,8 @@ export class LoginRequest extends S.Class<LoginRequest>("LoginRequest")({
 	password: S.String, // Don't validate on login, just check
 }) {}
 
-// Auth Response - Returned from register/login
+// Auth Response - Returned from login. The session token travels only in the
+// HttpOnly cookie, never in the body.
 export class AuthResponse extends S.Class<AuthResponse>("AuthResponse")({
 	user: S.Struct({
 		id: UUIDSchema,
@@ -417,14 +422,15 @@ export class AuthResponse extends S.Class<AuthResponse>("AuthResponse")({
 		photoUrl: S.NullishOr(S.String),
 		createdAt: S.DateFromString,
 	}),
-	token: JwtTokenSchema,
 }) {}
 
-// Session Token Payload
+// Session Token Payload. `ver` is the user's session_version at sign-in; a token
+// whose version no longer matches has been revoked.
 export class SessionTokenPayload extends S.Class<SessionTokenPayload>(
 	"SessionTokenPayload",
 )({
 	userId: UUIDSchema,
+	ver: pipe(S.Number, S.check(S.isInt(), S.isGreaterThanOrEqualTo(0))),
 	iat: pipe(S.Number, S.check(S.isInt(), S.isGreaterThan(0))),
 	exp: pipe(S.Number, S.check(S.isInt(), S.isGreaterThan(0))),
 }) {}

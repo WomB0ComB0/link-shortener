@@ -179,6 +179,63 @@
 						</div>
 					</div>
 
+					<!-- Public feed opt-in (links are private by default) -->
+					<label
+						for="isPublic"
+						class="flex cursor-pointer items-start gap-3 rounded-tile border border-hairline bg-surface-2 p-3.5"
+					>
+						<input
+							id="isPublic"
+							v-model="isPublic"
+							type="checkbox"
+							:disabled="loading"
+							class="mt-0.5 size-4 shrink-0 cursor-pointer"
+						/>
+						<span>
+							<span class="block tile-label text-foreground">List on the public feed</span>
+							<span class="mt-0.5 block tile-meta text-muted-foreground">
+								Off by default. Public links are listed on the home page, and anyone
+								who opens one reaches the full destination URL, including any token
+								in it. Leave this off for private or secret links.
+							</span>
+						</span>
+					</label>
+
+					<!-- Session lookup failed without an answer -->
+					<div
+						v-if="showSessionRetry"
+						role="status"
+						class="flex flex-col gap-3 rounded-tile border border-hairline bg-surface-2 p-4 sm:flex-row sm:items-center sm:justify-between"
+					>
+						<div class="flex items-start gap-2.5">
+							<UIcon
+								name="i-heroicons-signal-slash"
+								class="mt-0.5 size-4 shrink-0 text-faint"
+								aria-hidden="true"
+							/>
+							<div>
+								<p class="tile-label text-foreground">Could not check your session</p>
+								<p class="mt-0.5 tile-meta text-muted-foreground">
+									The connection or the server failed. Try again in a moment.
+								</p>
+							</div>
+						</div>
+						<button
+							type="button"
+							class="console-btn console-btn-outline shrink-0"
+							:disabled="retryingSession"
+							@click="retrySessionCheck"
+						>
+							<UIcon
+								name="i-heroicons-arrow-path"
+								class="size-4 shrink-0"
+								:class="retryingSession && 'animate-spin'"
+								aria-hidden="true"
+							/>
+							<span>Retry</span>
+						</button>
+					</div>
+
 					<!-- Sign-in prompt (signed-out visitors) -->
 					<div
 						v-if="showSignInPrompt"
@@ -264,6 +321,22 @@
 							<span>{{ copied ? "Copied!" : "Copy" }}</span>
 						</button>
 					</div>
+
+					<p
+						v-if="safeBrowsingSkipped"
+						role="status"
+						class="flex items-start gap-2 tile-meta text-ongoing"
+					>
+						<UIcon
+							name="i-heroicons-exclamation-triangle"
+							class="mt-0.5 size-3.5 shrink-0"
+							aria-hidden="true"
+						/>
+						<span>
+							Google Safe Browsing was unavailable, so this link passed on the
+							other checks only.
+						</span>
+					</p>
 
 					<div
 						class="flex flex-col gap-2 tile-meta text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
@@ -407,7 +480,7 @@
 					Recently Created Links
 				</h2>
 				<p class="tile-sub text-muted-foreground">
-					Latest shortened links across the console
+					Latest links their owners listed publicly
 				</p>
 			</div>
 
@@ -434,14 +507,21 @@ import { computed, onMounted, ref } from "vue";
 import type { CreateShortLinkResponse } from "../../server/schemas";
 import type { StatusTone } from "../components/StatusDot.vue";
 import { useAuth, useCopyToClipboard, useFetcher } from "../composables";
+import { PAGE_CARDS } from "../constants/page-cards";
 
 const { get: fetchGet, post: fetchPost, FetcherError } = useFetcher();
-const { isAuthenticated, sessionChecked, syncFromStorage, refreshUser } =
-	useAuth();
+const {
+	isAuthenticated,
+	sessionChecked,
+	sessionError,
+	syncFromStorage,
+	refreshUser,
+} = useAuth();
 
 const originalUrl = ref("");
 const customAlias = ref("");
 const expiresAt = ref("");
+const isPublic = ref(false);
 const activePreset = ref<string | null>("none");
 
 interface VerificationSummaryView {
@@ -450,12 +530,15 @@ interface VerificationSummaryView {
 	readonly riskScore: number;
 	readonly securityGrade?: string;
 	readonly domainAgeDays?: number | null;
+	/** Checks that could not answer; the link passed on the remaining ones. */
+	readonly degradedChecks?: readonly string[];
 	readonly checks?: Record<
 		string,
 		{
 			readonly passed: boolean;
 			readonly warnings: number;
 			readonly grade?: string;
+			readonly degraded?: boolean;
 		}
 	>;
 }
@@ -521,13 +604,30 @@ const canSubmit = computed(
 		Boolean(originalUrl.value.trim()),
 );
 
-// Only prompt once the session lookup has finished, so signed-in users see no flash
+// Only prompt once the session lookup has answered, so signed-in users see no flash
 const showSignInPrompt = computed(
-	() => sessionChecked.value && !isAuthenticated.value,
+	() => sessionChecked.value && !isAuthenticated.value && !sessionError.value,
 );
+
+// The lookup failed (network, 5xx): offer a retry rather than telling a possibly
+// signed-in user to sign in
+const showSessionRetry = computed(
+	() => sessionError.value && !isAuthenticated.value,
+);
+const retryingSession = ref(false);
+
+async function retrySessionCheck(): Promise<void> {
+	retryingSession.value = true;
+	try {
+		await refreshUser();
+	} finally {
+		retryingSession.value = false;
+	}
+}
 
 const sessionStatus = computed(() => {
 	if (isAuthenticated.value) return "Signed in · links are saved to your account";
+	if (sessionError.value) return "Could not check your session";
 	if (!sessionChecked.value) return "Checking your session…";
 	return "Sign in to create short links";
 });
@@ -579,6 +679,15 @@ const pipelineChecks = computed<readonly PipelineCheckView[]>(() => {
 
 		const stageReport = lastVerification.value?.checks?.[check.id];
 		if (stageReport) {
+			if (stageReport.degraded) {
+				return {
+					...check,
+					tone: "ongoing" as const,
+					pulse: false,
+					status: "Unavailable",
+					statusClass: "text-ongoing",
+				};
+			}
 			if (!stageReport.passed) {
 				return {
 					...check,
@@ -653,6 +762,11 @@ const pipelineChecks = computed<readonly PipelineCheckView[]>(() => {
 	});
 });
 
+// Safe Browsing could not answer, so the link passed on the remaining checks
+const safeBrowsingSkipped = computed(
+	() => lastVerification.value?.degradedChecks?.includes("safe-browsing") ?? false,
+);
+
 const shortLinkUrl = computed(() => {
 	if (!result.value) return "";
 	const baseUrl = window?.location?.origin || "http://localhost:3000";
@@ -709,6 +823,8 @@ async function createLink() {
 				originalUrl: originalUrl.value,
 				customAlias: customAlias.value || undefined,
 				expiresAt: parsedExpiresAt,
+				// Sent only on opt-in; the server keeps links private otherwise
+				...(isPublic.value ? { isPublic: true } : {}),
 			},
 			{
 				retries: 2,
@@ -726,6 +842,7 @@ async function createLink() {
 		originalUrl.value = "";
 		customAlias.value = "";
 		expiresAt.value = "";
+		isPublic.value = false;
 		activePreset.value = "none";
 
 		await fetchRecentLinks();
@@ -763,9 +880,7 @@ function copyResult() {
 }
 
 usePageSeo({
-	title: "Create Short Link",
-	description:
-		"Shorten and security-verify a destination URL with 6-stage phishing, malware, SSL, and DNS checks.",
+	...PAGE_CARDS.create,
 	path: "/create",
 });
 </script>

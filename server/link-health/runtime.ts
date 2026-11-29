@@ -39,8 +39,9 @@ function getService() {
 
 export function readLinkHealth(
 	scope: LinkHealthScope = "public",
+	onlyUrls?: readonly string[],
 ): Promise<LinkHealthResponse> {
-	return getService().read(scope);
+	return getService().read(scope, onlyUrls);
 }
 
 export function refreshLinkHealth(

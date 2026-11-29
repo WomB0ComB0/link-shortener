@@ -18,26 +18,26 @@
  * User registration endpoint
  * POST /api/auth/register
  * Type-safe with Effect Schema
+ *
+ * Answers `202` with the same body whether or not the email already has an account,
+ * and never signs the caller in, so the endpoint cannot be used to find out which
+ * emails are registered. The password is hashed on both paths so timing matches too.
+ * The client signs in with `POST /api/auth/login` afterwards; login failures are
+ * budgeted per client IP and per account.
  */
 
-import { createError, defineEventHandler, readBody } from "h3";
-import {
-	CREATE_USER,
-	GET_USER_BY_EMAIL,
-} from "../../../lib/graphql/operations";
-import {
-	AuthResponse,
-	DisplayNameSchema,
-	EmailSchema,
-	PasswordSchema,
-	RegisterRequest,
-} from "../../../server/schemas/index";
-import {
-	generateSessionToken,
-	hashPassword,
-	setSessionCookie,
-} from "../../../server/utils/auth";
-import { executeMutation, executeQuery } from "../../../server/utils/graphql";
+import { createError, defineEventHandler, readBody, setResponseStatus } from "h3";
+import { CREATE_USER } from "../../../lib/graphql/operations";
+import { RegisterRequest } from "../../../server/schemas/index";
+import { hashPassword } from "../../../server/utils/auth";
+import { executeMutation } from "../../../server/utils/graphql";
+import { isUniqueViolationError } from "../../../server/utils/helpers";
+
+/** The only success body, identical for new and already-registered emails. */
+export const REGISTRATION_ACCEPTED = {
+	success: true,
+	message: "Registration received. Sign in with your email and password.",
+} as const;
 
 export default defineEventHandler(async (event) => {
 	const body = await readBody(event);
@@ -56,40 +56,20 @@ export default defineEventHandler(async (event) => {
 
 	const { email, password, displayName } = validatedBody;
 
-	// Check if user already exists
-	const { data: existingUser, error: checkError } = await executeQuery<{
-		users: any[];
-	}>(GET_USER_BY_EMAIL, { email: email.toLowerCase() });
-
-	if (checkError) {
-		throw createError({
-			statusCode: 500,
-			statusMessage: "Database Error",
-			message: "Failed to check existing user",
-		});
-	}
-
-	if (existingUser && existingUser.users.length > 0) {
-		throw createError({
-			statusCode: 409,
-			statusMessage: "Conflict",
-			message: "User with this email already exists",
-		});
-	}
-
-	// Hash password (type-safe)
+	// Hash first on every path, so an existing email answers no faster
 	const passwordHash = hashPassword(password);
 
-	// Create user
+	// The unique constraint on users.email decides whether the email is new
 	const { data: result, error: mutationError } = await executeMutation<{
-		insert_users_one: any;
+		insert_users_one: { id: string } | null;
 	}>(CREATE_USER, {
 		email: email.toLowerCase(),
 		displayName: displayName || null,
 		passwordHash,
 	});
 
-	if (mutationError || !result) {
+	if (mutationError && !isUniqueViolationError(mutationError)) {
+		console.error("Registration failed:", mutationError);
 		throw createError({
 			statusCode: 500,
 			statusMessage: "Database Error",
@@ -97,24 +77,14 @@ export default defineEventHandler(async (event) => {
 		});
 	}
 
-	const user = result.insert_users_one;
+	if (!mutationError && !result?.insert_users_one) {
+		throw createError({
+			statusCode: 500,
+			statusMessage: "Database Error",
+			message: "Failed to create user",
+		});
+	}
 
-	// Generate session token and set HttpOnly cookie
-	const token = generateSessionToken(user.id);
-	setSessionCookie(event, token);
-
-	// Return type-safe response
-	const response = new AuthResponse({
-		user: {
-			id: user.id,
-			email: user.email,
-			displayName: user.display_name ?? null,
-			photoUrl: user.photo_url ?? null,
-			createdAt: new Date(user.created_at),
-		},
-		token,
-	});
-
-	// Encode to ensure type safety on output
-	return response;
+	setResponseStatus(event, 202);
+	return REGISTRATION_ACCEPTED;
 });

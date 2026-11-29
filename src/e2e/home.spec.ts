@@ -48,7 +48,7 @@ test("create page shows recent-links loading skeleton while fetching and retry c
 		page.getByRole("heading", { name: "Could not load recent links" }),
 	).toBeVisible();
 	shouldFail = false;
-	await page.getByRole("button", { name: "Retry" }).click();
+	await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
 	await expect(page.getByText("/recovered")).toBeVisible();
 });
 

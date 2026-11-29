@@ -14,10 +14,26 @@
  * limitations under the License.
  */
 
-import { defineEventHandler } from "h3";
-import { clearSessionCookie } from "../../utils/auth";
+/**
+ * Logout endpoint
+ * POST /api/auth/logout
+ *
+ * Revokes every session of the signed-in user (bumps `session_version`, so copies of
+ * the token stop working too) and clears the session cookie.
+ */
 
-export default defineEventHandler((event) => {
+import { defineEventHandler } from "h3";
+import {
+	clearSessionCookie,
+	readSessionClaim,
+	revokeUserSessions,
+} from "../../utils/auth";
+
+export default defineEventHandler(async (event) => {
+	const claim = readSessionClaim(event);
+	const revoked = claim
+		? await revokeUserSessions(claim.payload.userId, claim.payload.ver)
+		: false;
 	clearSessionCookie(event);
-	return { success: true };
+	return { success: true, revoked };
 });
