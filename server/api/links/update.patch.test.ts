@@ -129,4 +129,74 @@ describe("PATCH /api/links/update", () => {
 			"promo",
 		]);
 	});
+
+	it("never writes an alias or code, so an update cannot move a link onto a reserved path", async () => {
+		readBody.mockResolvedValueOnce({
+			id: LINK_ID,
+			customAlias: "__nuxt_error",
+			shortUrl: "__nuxt_error",
+			isActive: false,
+		});
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: "promo",
+					original_url: "https://example.com/old",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: {
+				update_short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: "promo",
+					original_url: "https://example.com/old",
+					is_active: false,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		await updateHandler({ context: { user: { id: "owner-1" } } } as never);
+
+		expect(executeMutation).toHaveBeenCalledWith(expect.any(String), {
+			id: LINK_ID,
+			changes: { is_active: false },
+		});
+	});
+
+	it("rejects a body whose only field is an alias change", async () => {
+		readBody.mockResolvedValueOnce({ id: LINK_ID, customAlias: "__nuxt_error" });
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com/old",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		await expect(
+			updateHandler({ context: { user: { id: "owner-1" } } } as never),
+		).rejects.toMatchObject({ statusCode: 400 });
+		expect(executeMutation).not.toHaveBeenCalled();
+	});
 });

@@ -98,6 +98,34 @@ describe("short-link redirect endpoint", () => {
 		});
 	});
 
+	it("answers 404 for reserved and underscore-prefixed codes without a lookup, even if a row exists", async () => {
+		for (const code of ["__nuxt_error", "_fonts", "_anything", "dashboard", "API"]) {
+			getRouterParam.mockReturnValueOnce(code);
+			executeQuery.mockResolvedValueOnce({
+				data: {
+					short_links: [
+						{
+							id: "link-legacy",
+							short_url: code,
+							custom_alias: code,
+							is_active: true,
+							expires_at: null,
+							original_url: "https://example.com/target",
+						},
+					],
+				},
+				error: null,
+			});
+
+			await expect(redirectHandler({} as never)).rejects.toMatchObject({
+				statusCode: 404,
+			});
+		}
+		expect(executeQuery).not.toHaveBeenCalled();
+		expect(sendRedirect).not.toHaveBeenCalled();
+		expect(metrics.status404).toBe(5);
+	});
+
 	it("returns controlled 503 when cache misses and database is unavailable", async () => {
 		getRouterParam.mockReturnValueOnce("dbdown");
 		executeQuery.mockResolvedValueOnce({
