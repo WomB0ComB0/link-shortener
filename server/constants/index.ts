@@ -27,9 +27,6 @@ export const MAX_CUSTOM_ALIAS_LENGTH = 50;
 // Maximum collision retry attempts for randomly generated short codes
 export const MAX_CODE_GEN_RETRIES = 5;
 
-// Maximum expiry window for unauthenticated/anonymous link creation (1 year)
-export const ANON_MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
-
 // Application routes and reserved paths that must never be shadowed by short codes
 export const RESERVED_ALIASES: ReadonlySet<string> = new Set([
 	"api",

@@ -19,7 +19,6 @@ import { createError, defineEventHandler, getHeader, readBody } from "h3";
 import { CREATE_SHORT_LINK } from "../../../lib/graphql/operations";
 import { invalidateRedirectCache } from "../../../server/cache/redirect-cache";
 import {
-	ANON_MAX_EXPIRY_MS,
 	MAX_CODE_GEN_RETRIES,
 	RESERVED_ALIASES,
 } from "../../../server/constants/index";
@@ -33,12 +32,12 @@ import {
 	type LinkVerificationResult,
 	verifyLink,
 } from "../../../server/security/verification-pipeline";
-import { getUserIdFromHeaders } from "../../../server/utils/auth";
 import { executeMutation } from "../../../server/utils/graphql";
 import {
 	generateShortCode,
 	normalizeDestinationUrl,
 } from "../../../server/utils/helpers";
+import { requireUserId } from "../../../server/utils/require-user";
 import { validateAsync } from "../../../server/utils/validation";
 
 interface CreatedShortLinkRow {
@@ -141,15 +140,9 @@ function summarizeVerification(verification: LinkVerificationResult) {
 }
 
 export default defineEventHandler(async (event) => {
-	// Resolve authenticated user ID (set by auth middleware for session cookie, Bearer, or sk_ API key)
-	let authenticatedUserId: string | null = event.context?.user?.id ?? null;
-	if (!authenticatedUserId) {
-		try {
-			authenticatedUserId = await getUserIdFromHeaders(event);
-		} catch {
-			authenticatedUserId = null;
-		}
-	}
+	// Set by the auth middleware for a session cookie/Bearer or an sk_ API key.
+	// Never trust a client-supplied userId from the body (prevents IDOR attribution spoofing).
+	const userId = requireUserId(event);
 
 	// Read and validate request body with Effect Schema
 	const rawBody = await readBody(event);
@@ -167,26 +160,13 @@ export default defineEventHandler(async (event) => {
 		});
 	}
 
-	// Never trust client-supplied userId from request body (prevents IDOR attribution spoofing)
-	const effectiveUserId = authenticatedUserId;
-
-	// Enforce expiry policy: reject past dates and cap anonymous expiry to <= 1 year
-	if (expiresAt) {
-		const nowMs = Date.now();
-		if (expiresAt.getTime() <= nowMs) {
-			throw createError({
-				statusCode: 400,
-				statusMessage: "Bad Request",
-				message: "Expiration date must be in the future.",
-			});
-		}
-		if (!effectiveUserId && expiresAt.getTime() - nowMs > ANON_MAX_EXPIRY_MS) {
-			throw createError({
-				statusCode: 400,
-				statusMessage: "Bad Request",
-				message: "Anonymous links cannot expire more than 1 year in the future.",
-			});
-		}
+	// Enforce expiry policy: reject past dates
+	if (expiresAt && expiresAt.getTime() <= Date.now()) {
+		throw createError({
+			statusCode: 400,
+			statusMessage: "Bad Request",
+			message: "Expiration date must be in the future.",
+		});
 	}
 
 	// ============================================
@@ -269,7 +249,7 @@ export default defineEventHandler(async (event) => {
 			originalUrl,
 			shortUrl,
 			customAlias: customAlias || null,
-			userId: effectiveUserId,
+			userId,
 			expiresAt: expiresAt ? expiresAt.toISOString() : null,
 		});
 

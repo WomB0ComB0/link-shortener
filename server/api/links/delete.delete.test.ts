@@ -81,6 +81,17 @@ describe("DELETE /api/links/delete", () => {
 		]);
 	});
 
+	it("rejects requests without an authenticated user before loading the link", async () => {
+		getUserIdFromHeaders.mockReturnValueOnce(null);
+		getQuery.mockReturnValueOnce({ id: LINK_ID });
+
+		await expect(deleteHandler({ context: {} } as never)).rejects.toMatchObject({
+			statusCode: 401,
+		});
+		expect(executeQuery).not.toHaveBeenCalled();
+		expect(executeMutation).not.toHaveBeenCalled();
+	});
+
 	it("forbids non-owners from deleting someone else's link", async () => {
 		getQuery.mockReturnValueOnce({ id: LINK_ID });
 		executeQuery.mockResolvedValueOnce({
