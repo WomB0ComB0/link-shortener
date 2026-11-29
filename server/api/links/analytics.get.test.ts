@@ -67,6 +67,35 @@ describe("link analytics endpoint", () => {
 		});
 	});
 
+	it("refuses analytics for a link that has no owner", async () => {
+		getQuery.mockReturnValueOnce({
+			shortLinkId: "550e8400-e29b-41d4-a716-446655440000",
+		});
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links: [
+					{
+						id: "550e8400-e29b-41d4-a716-446655440000",
+						user_id: null,
+						short_url: "legacy1",
+						original_url: "https://example.com",
+						custom_alias: null,
+						created_at: "2025-01-01T00:00:00.000Z",
+						is_active: true,
+						expires_at: null,
+						clicks: [],
+						clicks_aggregate: { aggregate: { count: 0 } },
+					},
+				],
+			},
+			error: null,
+		});
+
+		await expect(analyticsHandler(OWNER_EVENT)).rejects.toMatchObject({
+			statusCode: 403,
+		});
+	});
+
 	it("returns mapped analytics to the link owner", async () => {
 		getQuery.mockReturnValueOnce({
 			shortLinkId: "550e8400-e29b-41d4-a716-446655440000",

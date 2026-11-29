@@ -87,6 +87,27 @@ describe("DELETE /api/links/delete", () => {
 		expect(executeMutation).not.toHaveBeenCalled();
 	});
 
+	it("refuses to delete a link that has no owner", async () => {
+		getQuery.mockReturnValueOnce({ id: LINK_ID });
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: null,
+					short_url: "legacy1",
+					custom_alias: null,
+				},
+			},
+			error: null,
+		});
+
+		await expect(
+			deleteHandler({ context: { user: { id: "any-user" } } } as never),
+		).rejects.toMatchObject({ statusCode: 403 });
+		expect(executeMutation).not.toHaveBeenCalled();
+		expect(invalidateRedirectCache).not.toHaveBeenCalled();
+	});
+
 	it("forbids non-owners from deleting someone else's link", async () => {
 		getQuery.mockReturnValueOnce({ id: LINK_ID });
 		executeQuery.mockResolvedValueOnce({

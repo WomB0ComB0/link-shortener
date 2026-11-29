@@ -52,6 +52,34 @@ describe("PATCH /api/links/update", () => {
 		expect(executeMutation).not.toHaveBeenCalled();
 	});
 
+	it("refuses to update a link that has no owner", async () => {
+		readBody.mockResolvedValueOnce({
+			id: LINK_ID,
+			originalUrl: "https://example.org/takeover",
+		});
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: null,
+					short_url: "legacy1",
+					custom_alias: null,
+					original_url: "https://example.com",
+					is_active: true,
+					expires_at: null,
+					created_at: "2025-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		await expect(
+			updateHandler({ context: { user: { id: "any-user" } } } as never),
+		).rejects.toMatchObject({ statusCode: 403 });
+		expect(verifyLink).not.toHaveBeenCalled();
+		expect(executeMutation).not.toHaveBeenCalled();
+	});
+
 	it("rejects non-owners with 403", async () => {
 		readBody.mockResolvedValueOnce({ id: LINK_ID, isActive: false });
 		executeQuery.mockResolvedValueOnce({
