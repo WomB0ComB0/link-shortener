@@ -21,7 +21,8 @@
  * - Token Bucket (`Ratelimit.tokenBucket`) for burst-tolerant reads (`redirect`, `api`)
  * - Sliding Window (`Ratelimit.slidingWindow`) for strict / expensive / auth routes
  *   (`auth`, `create`, `verify`, `ai`, `slow`) and failed credential attempts
- *   (`credential` per client IP, `account` per sign-in email)
+ *   (`credential`: API keys per client IP; `login`: passwords per client IP;
+ *   `account`: passwords per sign-in email)
  *
  * Keying: every policy charges the client-IP bucket. Policies with `identityBucket`
  * additionally charge a per-identity bucket (`user:<id>` / `apikey:<hash>`), so a
@@ -45,6 +46,7 @@ export type LimiterKind =
 	| "ai"
 	| "slow"
 	| "credential"
+	| "login"
 	| "account";
 
 export type LimiterAlgorithm = "sliding-window" | "token-bucket";
@@ -63,7 +65,7 @@ export type RateLimitSnapshot = Omit<RateLimitResult, "success">;
 export interface RateLimitOptions {
 	/**
 	 * Tokens to take (default 1). A negative rate gives tokens back without a limit
-	 * check; only sliding-window policies support it (used to refund `credential`).
+	 * check; only sliding-window policies support it (used to refund login attempts).
 	 */
 	readonly rate?: number;
 }
@@ -174,16 +176,27 @@ export const RATE_LIMITS = {
 		localFallbackLimit: 1,
 		identityBucket: false,
 	},
-	// Failed credential attempts per client IP, shared by API keys and password logins:
-	// a wrong key is recorded after its lookup, and a login attempt is reserved up front
-	// with `reserveCredentialAttempt` and refunded on success. A 429's reset (end of the
-	// current fixed window) is when the next attempt is accepted at the latest, not when
-	// the full budget returns.
+	// Wrong `sk_` API keys per client IP, recorded after each failed lookup. Password
+	// logins have their own `login` bucket, so mistyped passwords never lock out valid
+	// keys on the same IP. A 429's reset (end of the current fixed window) is when the
+	// next attempt is accepted at the latest, not when the full budget returns.
 	credential: {
 		tokens: 5,
 		window: "900 s",
 		windowSeconds: 900,
 		prefix: "ratelimit:credential",
+		algorithm: "sliding-window",
+		failureMode: "local-strict",
+		localFallbackLimit: 3,
+		identityBucket: false,
+	},
+	// Failed password logins per client IP, across all accounts: reserved up front with
+	// `reserveLoginAttempt` and refunded when the password is right.
+	login: {
+		tokens: 5,
+		window: "900 s",
+		windowSeconds: 900,
+		prefix: "ratelimit:login",
 		algorithm: "sliding-window",
 		failureMode: "local-strict",
 		localFallbackLimit: 3,
@@ -238,6 +251,7 @@ export function getLimiters(redis: Redis): Limiters {
 		ai: createLimiter(redis, "ai"),
 		slow: createLimiter(redis, "slow"),
 		credential: createLimiter(redis, "credential"),
+		login: createLimiter(redis, "login"),
 		account: createLimiter(redis, "account"),
 	};
 	cache.set(redis, limiters);

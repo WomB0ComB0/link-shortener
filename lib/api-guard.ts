@@ -26,10 +26,11 @@
  *   `auth`, `verify`, and slow mode are keyed by client IP only. On Redis every bucket
  *   is charged in the same round trip, so a request one bucket denies still spends the
  *   others; the local fallback checks the IP bucket first.
- * - Credential budget (`credential` policy), keyed by client IP: API-key failures use a
- *   non-consuming pre-check plus a per-failure counter. `reserveCredentialAttempt`
- *   (password logins) instead charges an attempt up front, also against a per-account
- *   bucket (`account` policy) when given an account key, and refunds it on success.
+ * - Credential budgets: wrong API keys per client IP (`credential` policy) use a
+ *   non-consuming pre-check plus a per-failure counter. `reserveLoginAttempt` (password
+ *   logins) instead charges an attempt up front to its own per-IP bucket (`login`), so
+ *   mistyped passwords never lock out API keys, also against a per-account bucket
+ *   (`account` policy) when given an account key, and refunds it on success.
  *
  * Resilient failure handling:
  * - Raced against a strict 300ms time budget with a circuit breaker
@@ -107,11 +108,17 @@ export type GuardVerdict =
 /** Route-level policies returned by `classifyRequest`. */
 export type RouteLimiterKind = Exclude<
 	LimiterKind,
-	"slow" | "credential" | "account"
+	"slow" | "credential" | "login" | "account"
 >;
 
-/** Failed-credential budgets: per client IP (`credential`) and per account (`account`). */
-type CredentialKind = Extract<LimiterKind, "credential" | "account">;
+/**
+ * Failed-credential budgets: wrong API keys per client IP (`credential`), wrong
+ * passwords per client IP (`login`) and per account (`account`).
+ */
+type CredentialKind = Extract<LimiterKind, "credential" | "login" | "account">;
+
+/** Credential budgets keyed by the client IP alone. */
+type ClientCredentialKind = Extract<CredentialKind, "credential" | "login">;
 
 export interface GuardPolicy {
 	readonly checkBans: boolean;
@@ -161,7 +168,7 @@ export interface CredentialAttemptOptions {
 	readonly accountKey?: string;
 }
 
-/** One credential attempt charged up front by `reserveCredentialAttempt`. */
+/** One login attempt charged up front by `reserveLoginAttempt`. */
 export interface CredentialReservation {
 	/** `limit` when the budget was already spent; nothing was charged then. */
 	readonly verdict: GuardVerdict;
@@ -176,24 +183,24 @@ export interface ApiGuard {
 	/** Never throws: on any internal failure falls back safely. */
 	check(request: GuardRequest): Promise<GuardVerdict>;
 	/**
-	 * Non-consuming check of the failed-credential budget for `clientIp`.
+	 * Non-consuming check of the wrong-API-key budget for `clientIp`.
 	 * Returns `limit` once the budget is used up, so callers can refuse before
 	 * verifying anything. Never throws.
 	 */
 	checkCredentialLockout(clientIp: string): Promise<GuardVerdict>;
 	/**
-	 * Record one failed credential attempt for `clientIp`.
+	 * Record one wrong API key for `clientIp`.
 	 * Returns `limit` when the attempt exceeds the budget. Never throws.
 	 */
 	recordCredentialFailure(clientIp: string): Promise<GuardVerdict>;
 	/**
-	 * Charge one credential attempt for `clientIp` (and for `options.accountKey`, if
-	 * given) before verifying it, atomic on the shared store, so parallel attempts can
-	 * never exceed either budget. When either budget is spent nothing stays charged and
-	 * the verdict is `limit`. Release the reservation when the credential is valid.
+	 * Charge one password login attempt for `clientIp` (and for `options.accountKey`,
+	 * if given) before verifying it, atomic on the shared store, so parallel attempts
+	 * can never exceed either budget. When either budget is spent nothing stays charged
+	 * and the verdict is `limit`. Release the reservation when the password is right.
 	 * Never throws.
 	 */
-	reserveCredentialAttempt(
+	reserveLoginAttempt(
 		clientIp: string,
 		options?: CredentialAttemptOptions,
 	): Promise<CredentialReservation>;
@@ -775,9 +782,9 @@ export function createApiGuard({
 		RATE_LIMITS[kind].windowSeconds * 1000;
 
 	/**
-	 * One failed-credential bucket (`credential` per client IP, `account` per account).
-	 * `peek` reads without consuming; `consume` charges one attempt and reports where
-	 * it was charged so a reservation can refund the same bucket.
+	 * One failed-credential bucket (see `CredentialKind`). `peek` reads without
+	 * consuming; `consume` charges one attempt and reports where it was charged so a
+	 * reservation can refund the same bucket.
 	 */
 	const evaluateCredentialBucket = async (
 		kind: CredentialKind,
@@ -854,19 +861,16 @@ export function createApiGuard({
 		}
 	};
 
-	/** The per-client-IP credential budget; loopback clients are never limited. */
-	const evaluateCredential = async (
+	/** A per-client-IP credential budget; loopback clients are never limited. */
+	const evaluateClientCredential = async (
+		kind: ClientCredentialKind,
 		clientIp: string,
 		mode: "peek" | "consume",
 	): Promise<CredentialOutcome> => {
 		try {
 			const ip = normalizeIp(clientIp);
 			if (ip && isLoopbackIp(ip)) return { verdict: ALLOW };
-			return await evaluateCredentialBucket(
-				"credential",
-				clientBucketKey(ip),
-				mode,
-			);
+			return await evaluateCredentialBucket(kind, clientBucketKey(ip), mode);
 		} catch (error) {
 			console.error("API guard could not evaluate credential attempt", error);
 			return { verdict: ALLOW };
@@ -900,7 +904,7 @@ export function createApiGuard({
 		await Promise.all(charges.map(refundCredential));
 	};
 
-	const reserveCredentialAttempt = async (
+	const reserveLoginAttempt = async (
 		clientIp: string,
 		options: CredentialAttemptOptions = {},
 	): Promise<CredentialReservation> => {
@@ -909,7 +913,7 @@ export function createApiGuard({
 			release: async () => undefined,
 		});
 
-		const byIp = await evaluateCredential(clientIp, "consume");
+		const byIp = await evaluateClientCredential("login", clientIp, "consume");
 		if (byIp.verdict.kind === "limit") return refused(byIp.verdict);
 		const charges: CredentialCharge[] = byIp.charge ? [byIp.charge] : [];
 
@@ -942,10 +946,11 @@ export function createApiGuard({
 	return {
 		check,
 		checkCredentialLockout: async (clientIp) =>
-			(await evaluateCredential(clientIp, "peek")).verdict,
+			(await evaluateClientCredential("credential", clientIp, "peek")).verdict,
 		recordCredentialFailure: async (clientIp) =>
-			(await evaluateCredential(clientIp, "consume")).verdict,
-		reserveCredentialAttempt,
+			(await evaluateClientCredential("credential", clientIp, "consume"))
+				.verdict,
+		reserveLoginAttempt,
 	};
 }
 

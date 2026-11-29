@@ -7,7 +7,7 @@ const {
 	loginAccountKey,
 	readBody,
 	release,
-	reserveCredentialAttempt,
+	reserveLoginAttempt,
 	setSessionCookie,
 	verifyPassword,
 } = vi.hoisted(() => ({
@@ -17,7 +17,7 @@ const {
 	loginAccountKey: vi.fn(),
 	readBody: vi.fn(),
 	release: vi.fn(),
-	reserveCredentialAttempt: vi.fn(),
+	reserveLoginAttempt: vi.fn(),
 	setSessionCookie: vi.fn(),
 	verifyPassword: vi.fn(),
 }));
@@ -36,7 +36,7 @@ vi.mock("../../utils/auth", () => ({
 	verifyPassword,
 }));
 vi.mock("../../../lib/api-guard", () => ({
-	apiGuard: { reserveCredentialAttempt },
+	apiGuard: { reserveLoginAttempt },
 }));
 vi.mock("../../../lib/get-ip", () => ({ getClientIP }));
 
@@ -58,7 +58,7 @@ const LOCKED = {
 	remaining: 0,
 	reset: Date.now() + 900_000,
 	windowSeconds: 900,
-	policy: "credential",
+	policy: "login",
 } as const;
 
 function credentials(email = "user@example.com") {
@@ -71,7 +71,7 @@ describe("login endpoint", () => {
 		getClientIP.mockReturnValue("203.0.113.40");
 		loginAccountKey.mockImplementation((email: string) => `acct:${email}`);
 		release.mockResolvedValue(undefined);
-		reserveCredentialAttempt.mockResolvedValue({
+		reserveLoginAttempt.mockResolvedValue({
 			verdict: { kind: "allow" },
 			release,
 		});
@@ -83,7 +83,7 @@ describe("login endpoint", () => {
 		await expect(loginHandler({} as never)).rejects.toMatchObject({
 			statusCode: 400,
 		});
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 	});
 
 	it("charges the attempt to the client IP and the normalized account", async () => {
@@ -94,7 +94,7 @@ describe("login endpoint", () => {
 			statusCode: 401,
 		});
 		expect(loginAccountKey).toHaveBeenCalledWith("user@example.com");
-		expect(reserveCredentialAttempt).toHaveBeenCalledWith("203.0.113.40", {
+		expect(reserveLoginAttempt).toHaveBeenCalledWith("203.0.113.40", {
 			accountKey: "acct:user@example.com",
 		});
 	});
@@ -124,7 +124,7 @@ describe("login endpoint", () => {
 
 	it("answers 429 without looking anything up once a budget is spent", async () => {
 		credentials();
-		reserveCredentialAttempt.mockResolvedValueOnce({
+		reserveLoginAttempt.mockResolvedValueOnce({
 			verdict: LOCKED,
 			release,
 		});

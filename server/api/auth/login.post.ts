@@ -19,10 +19,10 @@
  * POST /api/auth/login
  * Type-safe with Effect Schema
  *
- * Every attempt is charged up front to the failed-credential budget of the client IP
- * (`credential`, shared with API keys) and of the account (`account`, keyed by a hash
- * of the email), and given back only when the password is right. Once either budget
- * is spent the answer is `429` without checking the password.
+ * Every attempt is charged up front to the failed-login budget of the client IP
+ * (`login`, separate from the API-key budget) and of the account (`account`, keyed by
+ * a hash of the email), and given back only when the password is right. Once either
+ * budget is spent the answer is `429` without checking the password.
  */
 
 import { createError, defineEventHandler, readBody } from "h3";
@@ -61,7 +61,7 @@ export default defineEventHandler(async (event) => {
 	const { email, password } = validatedBody;
 	const normalizedEmail = email.toLowerCase();
 
-	const reservation = await apiGuard.reserveCredentialAttempt(
+	const reservation = await apiGuard.reserveLoginAttempt(
 		getClientIP(event),
 		{ accountKey: loginAccountKey(normalizedEmail) },
 	);

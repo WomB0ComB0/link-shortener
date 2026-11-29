@@ -5,14 +5,14 @@ const {
 	getClientIP,
 	resolveSessionUserId,
 	recordCredentialFailure,
-	reserveCredentialAttempt,
+	reserveLoginAttempt,
 	verifyApiKeyFromHeaders,
 } = vi.hoisted(() => ({
 	checkCredentialLockout: vi.fn(),
 	getClientIP: vi.fn(),
 	resolveSessionUserId: vi.fn(),
 	recordCredentialFailure: vi.fn(),
-	reserveCredentialAttempt: vi.fn(),
+	reserveLoginAttempt: vi.fn(),
 	verifyApiKeyFromHeaders: vi.fn(),
 }));
 
@@ -24,7 +24,7 @@ vi.mock("../../lib/api-guard", () => ({
 	apiGuard: {
 		checkCredentialLockout,
 		recordCredentialFailure,
-		reserveCredentialAttempt,
+		reserveLoginAttempt,
 	},
 }));
 vi.mock("../../lib/get-ip", () => ({ getClientIP }));
@@ -125,7 +125,7 @@ describe("authentication middleware", () => {
 		).rejects.toMatchObject({ statusCode: 401 });
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
 		expect(recordCredentialFailure).not.toHaveBeenCalled();
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 	});
 
 	it("requires authentication for URL verification", async () => {
@@ -160,7 +160,7 @@ describe("authentication middleware", () => {
 		await expect(authMiddleware(event as never)).resolves.toBeUndefined();
 		expect(event.context?.user).toEqual({ id: "user-id" });
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -177,7 +177,7 @@ describe("authentication middleware", () => {
 		});
 		expect(event.context?.user).toBeUndefined();
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 		expect(recordCredentialFailure).not.toHaveBeenCalled();
 	});
 
@@ -197,7 +197,7 @@ describe("authentication middleware", () => {
 				expect(event.context?.user).toBeUndefined();
 			}
 			expect(checkCredentialLockout).not.toHaveBeenCalled();
-			expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+			expect(reserveLoginAttempt).not.toHaveBeenCalled();
 			expect(recordCredentialFailure).not.toHaveBeenCalled();
 		},
 	);
@@ -234,7 +234,7 @@ describe("authentication middleware", () => {
 		});
 		expect(wrong.context?.user).toBeUndefined();
 		expect(recordCredentialFailure).toHaveBeenCalledTimes(1);
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 	});
 
 	it("returns 429 to a locked-out client before verifying any credential", async () => {
@@ -321,7 +321,7 @@ describe("authentication middleware", () => {
 			await expect(authMiddleware(event as never)).resolves.toBeUndefined();
 			expect(event.context?.user).toBeUndefined();
 			expect(checkCredentialLockout).not.toHaveBeenCalled();
-			expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+			expect(reserveLoginAttempt).not.toHaveBeenCalled();
 		});
 	});
 
@@ -334,6 +334,6 @@ describe("authentication middleware", () => {
 		).rejects.toMatchObject({ statusCode: 401 });
 		expect(verifyApiKeyFromHeaders).not.toHaveBeenCalled();
 		expect(checkCredentialLockout).not.toHaveBeenCalled();
-		expect(reserveCredentialAttempt).not.toHaveBeenCalled();
+		expect(reserveLoginAttempt).not.toHaveBeenCalled();
 	});
 });
