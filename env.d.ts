@@ -29,7 +29,6 @@ declare global {
 			HASURA_GRAPHQL_ADMIN_SECRET: string;
 			UPSTASH_REDIS_REST_URL: string;
 			UPSTASH_REDIS_REST_TOKEN: string;
-			MASTER_PASSWORD_HASH: string;
 			NODE_ENV: string;
 			BASE_URL: string;
 			JWT_SECRET: string;

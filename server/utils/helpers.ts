@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { SHORT_URL_CHARSET, SHORT_URL_LENGTH } from "../constants/index.js";
 import {
 	validateCustomAlias,
@@ -103,35 +103,4 @@ export function hashApiKey(rawKey: string): string {
 export function maskApiKey(rawKey: string): string {
 	if (rawKey.length <= 12) return "sk_••••••••";
 	return `${rawKey.slice(0, 7)}…${rawKey.slice(-4)}`;
-}
-
-/**
- * Hash a password using SHA-256
- */
-export function hashPassword(password: string): string {
-	return createHash("sha256").update(password).digest("hex");
-}
-
-/**
- * Verify a master password
- */
-export function verifyMasterPassword(provided: string): boolean {
-	const config = useRuntimeConfig();
-	const rawHash = config.MASTER_PASSWORD_HASH;
-	const masterPasswordHash =
-		typeof rawHash === "string" ? rawHash.trim().toLowerCase() : "";
-
-	if (!masterPasswordHash) {
-		throw new Error("Master password not configured");
-	}
-
-	const providedHash = hashPassword(provided);
-	const expectedBuf = Buffer.from(masterPasswordHash, "utf8");
-	const actualBuf = Buffer.from(providedHash, "utf8");
-
-	if (expectedBuf.length !== actualBuf.length) {
-		return false;
-	}
-
-	return timingSafeEqual(expectedBuf, actualBuf);
 }

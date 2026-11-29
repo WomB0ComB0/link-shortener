@@ -79,18 +79,6 @@ export const UUIDSchema = pipe(
 );
 
 /**
- * Master Password Schema - Minimum 8 characters
- */
-export const MasterPasswordSchema = pipe(
-	S.String,
-	S.check(
-		S.isMinLength(8, {
-			message: "Master password must be at least 8 characters",
-		}),
-	),
-);
-
-/**
  * Email Schema - Validates email format
  */
 export const EmailSchema = pipe(
@@ -258,7 +246,6 @@ export class ApiKey extends S.Class<ApiKey>("ApiKey")({
 export class CreateShortLinkRequest extends S.Class<CreateShortLinkRequest>(
 	"CreateShortLinkRequest",
 )({
-	masterPassword: S.optional(MasterPasswordSchema),
 	originalUrl: UrlSchema,
 	customAlias: S.optional(CustomAliasSchema),
 	userId: S.optional(UUIDSchema),
@@ -281,7 +268,6 @@ export class UpdateShortLinkRequest extends S.Class<UpdateShortLinkRequest>(
 	"UpdateShortLinkRequest",
 )({
 	id: UUIDSchema,
-	masterPassword: S.optional(MasterPasswordSchema),
 	originalUrl: S.optional(UrlSchema),
 	isActive: S.optional(S.Boolean),
 	expiresAt: S.optional(S.NullOr(S.DateFromString)),
@@ -292,7 +278,6 @@ export class DeleteShortLinkRequest extends S.Class<DeleteShortLinkRequest>(
 	"DeleteShortLinkRequest",
 )({
 	id: UUIDSchema,
-	masterPassword: S.optional(MasterPasswordSchema),
 }) {}
 
 // Get Analytics Request
@@ -300,7 +285,6 @@ export class GetAnalyticsRequest extends S.Class<GetAnalyticsRequest>(
 	"GetAnalyticsRequest",
 )({
 	shortLinkId: UUIDSchema,
-	masterPassword: MasterPasswordSchema,
 }) {}
 
 // Short Link with Analytics Response
@@ -322,7 +306,6 @@ export class ShortLinkWithAnalytics extends S.Class<ShortLinkWithAnalytics>(
 export class CreateApiKeyRequest extends S.Class<CreateApiKeyRequest>(
 	"CreateApiKeyRequest",
 )({
-	masterPassword: MasterPasswordSchema,
 	userId: UUIDSchema,
 	name: pipe(S.String, S.check(S.isMinLength(1), S.isMaxLength(100))),
 	expiresAt: S.optional(S.DateFromString),
