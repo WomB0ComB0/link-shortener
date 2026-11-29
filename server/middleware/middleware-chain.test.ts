@@ -332,7 +332,8 @@ describe("rate-limit + auth middleware chain", () => {
 		await expect(
 			statusOf(
 				apiRequest("GET", path, ip, {
-					authorization: "Bearer sk_random_verify_guess_0123456789",
+					// Built at runtime so no key-shaped literal lands in the repo
+					authorization: `Bearer sk_${"g".repeat(43)}`,
 				}),
 			),
 		).resolves.toBe(401);
