@@ -23,12 +23,10 @@ import {
 	setApiGuardTelemetryListener,
 } from "../../lib/api-guard";
 import { getClientIP } from "../../lib/get-ip";
-import {
-	buildRateLimitHeaders,
-	getRateLimitReset,
-} from "../../lib/rate-limit";
+import { buildRateLimitHeaders } from "../../lib/rate-limit";
 import { metrics } from "../observability/metrics";
 import { getUserIdFromHeaders } from "../utils/auth";
+import { rateLimitExceeded } from "../utils/rate-limit-response";
 
 // Wire rate-limiter observability into the shared metrics registry (exposed on /api/health)
 setApiGuardTelemetryListener((ev: GuardTelemetryEvent) => {
@@ -45,17 +43,17 @@ setApiGuardTelemetryListener((ev: GuardTelemetryEvent) => {
 
 /**
  * Derive a non-sensitive identity key for rate-limiting without hitting the database:
- * - Signed-in session JWT -> `user:<userId>`
  * - API key (`Bearer sk_...`) -> `apikey:<sha256-16>` (never stores the raw key)
- * - Anonymous -> `undefined` (falls back to normalized client IP)
+ * - Signed-in session token -> `user:<userId>`
+ * - Anonymous -> `undefined`
+ *
+ * This runs before `04-auth`, so an `apikey:` identity is not verified yet. The guard
+ * therefore treats it only as an extra per-identity bucket on top of the client-IP
+ * bucket (and ignores it on `auth` / `verify`): a presented key can add limits but
+ * never lifts the caller out of its IP bucket.
  */
 function resolveRateLimitIdentity(event: H3Event): string | undefined {
 	try {
-		const contextUserId = event.context?.user?.id;
-		if (typeof contextUserId === "string" && contextUserId.length > 0) {
-			return `user:${contextUserId}`;
-		}
-
 		const authHeader = getHeader(event, "authorization");
 		if (authHeader?.startsWith("Bearer sk_")) {
 			const rawKey = authHeader.slice("Bearer ".length).trim();
@@ -73,7 +71,7 @@ function resolveRateLimitIdentity(event: H3Event): string | undefined {
 			return `user:${sessionUserId}`;
 		}
 	} catch {
-		// Fall back cleanly to IP-based rate limiting if headers/event are partial
+		// Fall back cleanly to IP-only rate limiting if headers/event are partial
 	}
 	return undefined;
 }
@@ -81,8 +79,12 @@ function resolveRateLimitIdentity(event: H3Event): string | undefined {
 /**
  * Pipelined Redis ban, CIDR, slow-mode, and distributed rate-limit middleware.
  *
+ * Named `03-` so Nitro (which runs middleware in file-name order) applies bans and
+ * rate limits before `04-auth` evaluates any credential.
+ *
  * Backed by `lib/api-guard.ts` with a 300ms time budget, circuit breaker,
- * identity-aware keying, in-process local fallback, and standard IETF `RateLimit-*` headers.
+ * client-IP + optional identity buckets, in-process local fallback, and standard
+ * IETF `RateLimit-*` headers.
  */
 export default defineEventHandler(async (event) => {
 	const rawPath = event.path || "/";
@@ -113,31 +115,7 @@ export default defineEventHandler(async (event) => {
 	}
 
 	if (verdict.kind === "limit") {
-		const headers = buildRateLimitHeaders(
-			{
-				limit: verdict.limit,
-				remaining: verdict.remaining,
-				reset: verdict.reset,
-				windowSeconds: verdict.windowSeconds,
-			},
-			{ isLimited: true },
-		);
-		for (const [name, value] of Object.entries(headers)) {
-			event.node.res.setHeader(name, value);
-		}
-
-		const resetFormatted = getRateLimitReset(verdict.reset);
-		throw createError({
-			statusCode: 429,
-			statusMessage: "Too Many Requests",
-			message: `Please try again later. Reset time: ${resetFormatted}`,
-			data: {
-				retryAfter: resetFormatted,
-				limit: verdict.limit,
-				remaining: 0,
-				reset: verdict.reset,
-			},
-		});
+		throw rateLimitExceeded(event, verdict);
 	}
 
 	if (verdict.rateLimit) {

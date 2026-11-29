@@ -26,15 +26,13 @@
 import { createError, defineEventHandler } from "h3";
 import { apiGuard } from "../../lib/api-guard";
 import { getClientIP } from "../../lib/get-ip";
-import {
-	buildRateLimitHeaders,
-	getRateLimitReset,
-} from "../../lib/rate-limit";
+import { buildRateLimitHeaders } from "../../lib/rate-limit";
 import {
 	ALIAS_REGEX,
 	MAX_CUSTOM_ALIAS_LENGTH,
 	RESERVED_ALIASES,
 } from "../constants/index";
+import { rateLimitExceeded } from "../utils/rate-limit-response";
 import { handleShortLinkRedirect } from "../utils/redirect";
 
 export function extractShortCodeFromPath(pathname: string): string | null {
@@ -74,24 +72,7 @@ export default defineEventHandler(async (event) => {
 	}
 
 	if (verdict.kind === "limit") {
-		const headers = buildRateLimitHeaders(
-			{
-				limit: verdict.limit,
-				remaining: verdict.remaining,
-				reset: verdict.reset,
-				windowSeconds: verdict.windowSeconds,
-			},
-			{ isLimited: true },
-		);
-		for (const [name, value] of Object.entries(headers)) {
-			event.node?.res?.setHeader(name, value);
-		}
-
-		throw createError({
-			statusCode: 429,
-			statusMessage: "Too Many Requests",
-			message: `Please try again later. Reset time: ${getRateLimitReset(verdict.reset)}`,
-		});
+		throw rateLimitExceeded(event, verdict);
 	}
 
 	if (verdict.rateLimit) {

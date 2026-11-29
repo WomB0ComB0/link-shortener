@@ -10,7 +10,7 @@ High-throughput, security-verified URL shortener and privacy-first click analyti
 
 - **Single-hop `302 Found` redirects (`GET /{code}`)**: Intercepted directly at Nitro server middleware (`server/middleware/02-shortlink-redirect.ts`) with a multi-tier **L1 LRU + single-flight + Upstash Redis** cache-aside layer and `410 Gone` handling for expired/disabled links.
 - **9-stage synchronous URL security & OSINT pipeline** (inspired by `lissy93/web-check`): Runs on both link creation (`POST /api/links/create`) and edits (`PATCH /api/links/update`) covering syntax/SSRF, DNS private-IP & CNAME-cloaking guards, TLS/SSL certificates & cipher suites, multi-hop redirect chains, phishing/homograph heuristics, malware & Google Safe Browsing, zero-key threat-intel DNSBLs (**Cloudflare Security `1.1.1.2`**, **Quad9 `9.9.9.9`**, optional **Abuse.ch URLhaus**), **IANA RDAP** domain age/`serverHold` suspension + DNSSEC/CAA/SPF/DMARC, and **HTTP security headers (`A+`–`F`)**, drive-by executable `Content-Type`/`Content-Disposition` blocking, and bounded 16 KiB HTML `<meta http-equiv="refresh">` cloaking detection.
-- **Distributed API rate limiter**: Upstash Redis-backed per-route policies (**Token Bucket** for `redirect`/`api`, **Sliding Window** for `auth`/`create`/`verify`/`ai`/`slow`), identity-aware keying (`user:<id>`, hashed `apikey:<sha256-16>`, or trusted proxy IP), bounded in-process weighted sliding-window fallback when Redis is degraded, standard **IETF `RateLimit-*` + `RateLimit-Policy`** + `Retry-After` headers, and dedicated limiter telemetry on `/api/health`.
+- **Distributed API rate limiter**: Upstash Redis-backed per-route policies (**Token Bucket** for `redirect`/`api`, **Sliding Window** for `auth`/`create`/`verify`/`ai`/`slow`), every request charged to its trusted-proxy client-IP bucket plus an extra per-identity bucket (`user:<id>` or hashed `apikey:<sha256-16>`) where applicable (`auth`/`verify` are IP-only; the stricter bucket wins), master-password / API-key failures capped per client IP (`credential`: 5 per 15 min; each master-password attempt reserves a slot before it is checked, so parallel requests cannot exceed the cap, and wrong API keys are counted after lookup; once spent, `429` without verifying), bans and limits enforced before auth middleware, bounded in-process weighted sliding-window fallback when Redis is degraded, standard **IETF `RateLimit-*` + `RateLimit-Policy`** + `Retry-After` headers, and dedicated limiter telemetry on `/api/health`.
 - **Unbiased short codes & atomic writes**: Cryptographically unbiased 7-character Base62 rejection sampling (legacy 6-char codes supported), atomic `INSERT` collision retries, custom aliases with reserved-route protection, and owner-authorized edits/deletions with immediate L1 + Redis cache invalidation.
 - **Privacy-first batched click analytics**: Non-blocking bounded in-memory buffer flushed in batches without storing raw IP addresses (`ip_address: null`), stripping referrer query strings and fragments.
 - **Authentication & scoped API keys**: Salted `scrypt` password hashing, signed HttpOnly session cookies / Bearer tokens, and SHA-256 hashed `sk_` developer API keys.
@@ -109,6 +109,8 @@ The complete template is in [`.env.example`](./.env.example). Key variables:
 
 Never commit `.env` or production secrets.
 
+Client-IP rate limits, bans, and the credential cap trust the client IP set by Vercel's edge (`x-vercel-forwarded-for`, see `lib/get-ip.ts`). Behind another proxy or in a self-hosted container, make sure the proxy overwrites the forwarded-IP headers, or the limits can be bypassed.
+
 ## HTTP API
 
 ### Core Endpoints
@@ -119,10 +121,11 @@ Never commit `.env` or production secrets.
 | `POST /api/links/create` | Session / `sk_` key / Master pwd | `create` (10/60s sliding window) | Run 9-stage verification and create short link |
 | `PATCH /api/links/update` | Owner session / `sk_` key / Master pwd | `create` (10/60s sliding window) | Edit destination (re-verified), active flag, or expiry + invalidate cache |
 | `DELETE /api/links/delete` | Owner session / `sk_` key / Master pwd | `api` (30/60s token bucket) | Delete link + invalidate cache |
-| `GET /api/links/me`, `/api/links/public` | Session / Public | `api` (30/60s token bucket) | List user or public links |
+| `GET /api/links/me`, `/api/links/public` | Session / `sk_` key / Public | `api` (30/60s token bucket) | List user or public links |
 | `GET /api/links/analytics?shortLinkId={uuid}` | Owner / Master pwd | `ai` (20/24h sliding window) | Inspect batched click analytics |
 | `GET /api/security/verify?url={url}` | Public | `verify` (15/60s sliding window) | Run 9-stage URL security & OSINT report |
-| `POST /api/auth/register`, `/login`, `/logout`, `GET /me` | Public / Session | `auth` (5/10s sliding window) | Account lifecycle & HttpOnly session cookies |
+| `POST /api/auth/register`, `/login` | Public | `auth` (5/10s sliding window, per client IP) | Account lifecycle & HttpOnly session cookies |
+| `POST /api/auth/logout`, `GET /api/auth/me` | Session | `api` (30/60s token bucket) | End or read the current session |
 | `POST /api/keys/create`, `GET /list`, `POST /revoke` | Interactive session only | `api` (30/60s token bucket) | Manage SHA-256 hashed `sk_` API keys |
 | `GET /api/health` | Public | Exempt | Hasura/Redis readiness, redirect SLO (`p50`/`p95`/`p99`), cache hit ratio, & rate-limiter metrics |
 | `GET /api/og`, `/opengraph-image`, `/twitter-image` | Public | Exempt | Dynamic `1200x630` Live Console OpenGraph PNG cards |
@@ -166,7 +169,7 @@ server/security/     9-stage URL, DNS, SSL, redirect, phishing, malware, DNSBL, 
 server/cache/        Multi-tier L1 LRU + single-flight + Upstash Redis redirect cache
 server/analytics/    Non-blocking privacy-preserving batched click buffer
 server/observability/ In-process SLO, cache, and rate-limiter metrics registry
-server/middleware/   Security headers, request ID, single-hop redirect, auth, and distributed rate limiting
+server/middleware/   Security headers, request ID, single-hop redirect, distributed rate limiting, then auth (Nitro runs them in file-name order)
 server/schemas/      Effect v4 Schema definitions
 lib/                 Effect v4 fetcher, distributed api-guard, local fallback limiter, Redis & GraphQL helpers
 migrations/          PostgreSQL schema & index migrations

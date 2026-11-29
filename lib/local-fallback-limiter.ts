@@ -39,6 +39,58 @@ interface WindowEntry {
 	currCount: number;
 }
 
+/** Carry `existing` into the window starting at `currentWindowStart` (fresh entry if stale). */
+function rollWindow(
+	existing: WindowEntry | undefined,
+	currentWindowStart: number,
+	windowMs: number,
+): WindowEntry {
+	if (existing?.windowStart === currentWindowStart) {
+		return existing;
+	}
+	if (existing?.windowStart === currentWindowStart - windowMs) {
+		return {
+			windowStart: currentWindowStart,
+			prevCount: existing.currCount,
+			currCount: 0,
+		};
+	}
+	return { windowStart: currentWindowStart, prevCount: 0, currCount: 0 };
+}
+
+/** Share of the previous window still inside the sliding window at `nowMs`. */
+function previousWindowWeight(
+	nowMs: number,
+	currentWindowStart: number,
+	windowMs: number,
+): number {
+	const elapsed = Math.max(0, nowMs - currentWindowStart);
+	return Math.max(0, 1 - elapsed / windowMs);
+}
+
+/**
+ * Earliest time `cost` more fits under `limit` if no other traffic arrives: later in
+ * this window once the previous window's weight has decayed enough, or else in the
+ * next window once this window's count (then the previous one) has.
+ */
+function earliestRetry(
+	entry: WindowEntry,
+	limit: number,
+	windowMs: number,
+	cost: number,
+): number {
+	const room = limit - cost;
+	if (entry.currCount <= room) {
+		const decay =
+			entry.prevCount > 0
+				? 1 - (room - entry.currCount) / entry.prevCount
+				: 0;
+		return Math.ceil(entry.windowStart + windowMs * Math.max(0, decay));
+	}
+	const decay = 1 - Math.max(0, room) / entry.currCount;
+	return Math.ceil(entry.windowStart + windowMs * (1 + decay));
+}
+
 export class LocalSlidingWindowLimiter {
 	private readonly buckets = new Map<string, WindowEntry>();
 	private readonly maxEntries: number;
@@ -62,28 +114,17 @@ export class LocalSlidingWindowLimiter {
 		const reset = currentWindowStart + windowMs;
 
 		const existing = this.buckets.get(key);
-		let entry: WindowEntry;
-
-		if (!existing) {
-			entry = { windowStart: currentWindowStart, prevCount: 0, currCount: 0 };
-		} else if (existing.windowStart === currentWindowStart) {
-			entry = existing;
+		const entry = rollWindow(existing, currentWindowStart, windowMs);
+		if (existing) {
 			// Refresh LRU position
-			this.buckets.delete(key);
-		} else if (existing.windowStart === currentWindowStart - windowMs) {
-			entry = {
-				windowStart: currentWindowStart,
-				prevCount: existing.currCount,
-				currCount: 0,
-			};
-			this.buckets.delete(key);
-		} else {
-			entry = { windowStart: currentWindowStart, prevCount: 0, currCount: 0 };
 			this.buckets.delete(key);
 		}
 
-		const elapsed = Math.max(0, nowMs - currentWindowStart);
-		const prevWeight = Math.max(0, 1 - elapsed / windowMs);
+		const prevWeight = previousWindowWeight(
+			nowMs,
+			currentWindowStart,
+			windowMs,
+		);
 		const estimatedBefore = entry.prevCount * prevWeight + entry.currCount;
 
 		if (estimatedBefore + cost > effectiveLimit) {
@@ -92,7 +133,8 @@ export class LocalSlidingWindowLimiter {
 				success: false,
 				limit: effectiveLimit,
 				remaining: 0,
-				reset,
+				// A denial reports when a retry fits, which can be after the window ends
+				reset: earliestRetry(entry, effectiveLimit, windowMs, cost),
 			};
 		}
 
@@ -110,6 +152,57 @@ export class LocalSlidingWindowLimiter {
 			remaining,
 			reset,
 		};
+	}
+
+	/**
+	 * Read `key` for `(limit, windowMs)` without consuming or touching LRU order.
+	 * `success` reports whether `cost` (default 1) more would currently be allowed.
+	 */
+	peek(
+		key: string,
+		limit: number,
+		windowMs: number,
+		nowMs = Date.now(),
+		cost = 1,
+	): LocalLimitResult {
+		const effectiveLimit = Math.max(1, limit);
+		const currentWindowStart = Math.floor(nowMs / windowMs) * windowMs;
+		const entry = rollWindow(
+			this.buckets.get(key),
+			currentWindowStart,
+			windowMs,
+		);
+		const prevWeight = previousWindowWeight(
+			nowMs,
+			currentWindowStart,
+			windowMs,
+		);
+		const used = entry.prevCount * prevWeight + entry.currCount;
+		const success = used + cost <= effectiveLimit;
+
+		return {
+			success,
+			limit: effectiveLimit,
+			remaining: Math.max(0, Math.floor(effectiveLimit - used)),
+			reset: success
+				? currentWindowStart + windowMs
+				: earliestRetry(entry, effectiveLimit, windowMs, cost),
+		};
+	}
+
+	/**
+	 * Give back `cost` (default 1) consumed for `key` in the current window, without
+	 * touching LRU order. Tokens taken in an earlier window are not refunded, and the
+	 * count never drops below zero, so a refund can never add budget.
+	 */
+	refund(key: string, windowMs: number, nowMs = Date.now(), cost = 1): void {
+		const entry = this.buckets.get(key);
+		const currentWindowStart = Math.floor(nowMs / windowMs) * windowMs;
+		if (!entry || entry.windowStart !== currentWindowStart) return;
+		this.buckets.set(key, {
+			...entry,
+			currCount: Math.max(0, entry.currCount - cost),
+		});
 	}
 
 	private insertBounded(key: string, entry: WindowEntry): void {
