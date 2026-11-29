@@ -38,6 +38,39 @@ describe("single-hop shortlink redirect middleware", () => {
 		expect(extractShortCodeFromPath("/my-custom_alias")).toBe("my-custom_alias");
 	});
 
+	it("never treats framework-internal or underscore-prefixed paths as short codes", () => {
+		for (const path of [
+			"/__nuxt_error",
+			"/__nuxt_island",
+			"/__nuxt",
+			"/_nuxt",
+			"/_payload",
+			"/_fonts",
+			"/_ipx",
+			"/_vercel",
+			"/_nitro",
+			"/_",
+			"/_unknown_internal",
+			"/.well-known",
+		]) {
+			expect(extractShortCodeFromPath(path), path).toBeNull();
+		}
+		// Reserved names are matched case-insensitively
+		expect(extractShortCodeFromPath("/API")).toBeNull();
+		expect(extractShortCodeFromPath("/Dashboard")).toBeNull();
+	});
+
+	it("lets Nuxt's internal error render request through without a lookup or rate-limit charge", async () => {
+		const event = {
+			path: "/__nuxt_error?url=%2Fmissing&statusCode=404&statusMessage=Not+Found",
+			node: { req: { method: "GET" }, res: { setHeader: vi.fn() } },
+		};
+
+		await expect(redirectMiddleware(event as never)).resolves.toBeUndefined();
+		expect(check).not.toHaveBeenCalled();
+		expect(handleShortLinkRedirect).not.toHaveBeenCalled();
+	});
+
 	it("passes non-redirect routes through to Nuxt SSR", async () => {
 		const res = await redirectMiddleware({
 			path: "/dashboard",

@@ -33,6 +33,7 @@ import {
 } from "h3";
 import { enqueueClick } from "../analytics/click-buffer";
 import { redirectCache } from "../cache/redirect-cache";
+import { isReservedAlias } from "../constants/index";
 import { metrics } from "../observability/metrics";
 import { validateUrl } from "../security/url-validator";
 
@@ -50,6 +51,19 @@ export async function handleShortLinkRedirect(
 			statusCode: 400,
 			statusMessage: "Bad Request",
 			message: "Short URL code is required",
+		});
+	}
+
+	// Reserved names and "_"/"." paths are never short links, so a row that
+	// slipped in before they were reserved can't take effect on any route.
+	if (isReservedAlias(code)) {
+		metrics.status404 += 1;
+		setResponseHeader(event, "Cache-Control", "no-store");
+		metrics.recordRedirectLatency(performance.now() - startedAt);
+		throw createError({
+			statusCode: 404,
+			statusMessage: "Not Found",
+			message: "Short link not found",
 		});
 	}
 

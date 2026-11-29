@@ -29,8 +29,8 @@ import { getClientIP } from "../../lib/get-ip";
 import { buildRateLimitHeaders } from "../../lib/rate-limit";
 import {
 	ALIAS_REGEX,
+	isReservedAlias,
 	MAX_CUSTOM_ALIAS_LENGTH,
-	RESERVED_ALIASES,
 } from "../constants/index";
 import { rateLimitExceeded } from "../utils/rate-limit-response";
 import { handleShortLinkRedirect } from "../utils/redirect";
@@ -42,7 +42,10 @@ export function extractShortCodeFromPath(pathname: string): string | null {
 	// Never intercept static files with extensions (favicon.ico, manifest.json, etc.)
 	if (segment.includes(".")) return null;
 	if (segment.length > MAX_CUSTOM_ALIAS_LENGTH) return null;
-	if (RESERVED_ALIASES.has(segment.toLowerCase())) return null;
+	// App routes and "_"-prefixed framework paths (Nuxt renders every HTML error
+	// page through an in-process GET /__nuxt_error) are never short codes, even
+	// if a row with that code exists.
+	if (isReservedAlias(segment)) return null;
 	if (!ALIAS_REGEX.test(segment)) return null;
 	return segment;
 }
