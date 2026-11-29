@@ -23,7 +23,8 @@
  *   (`auth`, `create`, `verify`, `ai`, `slow`) and failed credential attempts
  *   (`credential`: API keys per client IP; `login`: passwords per client IP;
  *   `account`: passwords per sign-in email and client network; `accountCeiling`:
- *   passwords per sign-in email from everywhere)
+ *   passwords per sign-in email from everywhere) and per-account budgets
+ *   (`verifyAccount`: URL checks per signed-in account)
  *
  * Keying: every policy charges the client-IP bucket. Policies with `identityBucket`
  * additionally charge a per-identity bucket (`user:<id>` / `apikey:<hash>`), so a
@@ -49,7 +50,8 @@ export type LimiterKind =
 	| "credential"
 	| "login"
 	| "account"
-	| "accountCeiling";
+	| "accountCeiling"
+	| "verifyAccount";
 
 export type LimiterAlgorithm = "sliding-window" | "token-bucket";
 export type LimiterFailureMode = "local-fallback" | "local-strict";
@@ -238,6 +240,21 @@ export const RATE_LIMITS = {
 		localFallbackLimit: 25,
 		identityBucket: false,
 	},
+	// URL checks (`/api/security/verify`) per signed-in account, charged by the handler
+	// after authentication on top of the per-IP `verify` limit. Every check can spend
+	// several Safe Browsing lookups, and accounts are free to create, so this keeps one
+	// account from spending the shared quota. Link creation runs the same checks and
+	// is budgeted by `create` instead.
+	verifyAccount: {
+		tokens: 20,
+		window: "3600 s",
+		windowSeconds: 3600,
+		prefix: "ratelimit:verify-account",
+		algorithm: "sliding-window",
+		failureMode: "local-strict",
+		localFallbackLimit: 10,
+		identityBucket: false,
+	},
 } as const satisfies Record<LimiterKind, RateLimitPolicyConfig>;
 
 const cache = new WeakMap<Redis, Limiters>();
@@ -277,6 +294,7 @@ export function getLimiters(redis: Redis): Limiters {
 		login: createLimiter(redis, "login"),
 		account: createLimiter(redis, "account"),
 		accountCeiling: createLimiter(redis, "accountCeiling"),
+		verifyAccount: createLimiter(redis, "verifyAccount"),
 	};
 	cache.set(redis, limiters);
 	return limiters;

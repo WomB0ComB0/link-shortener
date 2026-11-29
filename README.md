@@ -128,7 +128,7 @@ Loopback clients (`127.0.0.0/8`, `::1`) skip rate limits, bans, and the per-IP c
 | `GET /api/links/me`, `/api/links/public` | Session / `sk_` key / Public | `api` (30/60s token bucket) | List your own links / links their owners listed publicly (destination without query or fragment) |
 | `GET /api/links/health?scope=public\|all` | Public / Session | `api` (30/60s token bucket) | Cached destination health: the public feed, or (`scope=all`, signed in) only your own links |
 | `GET /api/links/analytics?shortLinkId={uuid}` | Owner session / `sk_` key | `ai` (20/24h sliding window) | Inspect batched click analytics |
-| `GET /api/security/verify?url={url}` | Session / `sk_` key | `verify` (15/60s sliding window) | Run 9-stage URL security & OSINT report |
+| `GET /api/security/verify?url={url}` | Session / `sk_` key | `verify` (15/60s sliding window, per client IP) and `verifyAccount` (20 per hour per account) | Run 9-stage URL security & OSINT report |
 | `POST /api/auth/register`, `/login` | Public | `auth` (5/10s sliding window, per client IP); login failures also spend `login` (per IP), `account` (per email and network) and `accountCeiling` (per email) | Register answers `202` with the same body whether or not the email is taken and never signs in; login sets the HttpOnly session cookie |
 | `POST /api/auth/logout`, `GET /api/auth/me` | Session | `api` (30/60s token bucket) | Logout revokes all of the user's sessions; `me` reads the session and renews an aging cookie |
 | `POST /api/keys/create`, `GET /list`, `POST /revoke` | Interactive session only | `api` (30/60s token bucket) | Manage SHA-256 hashed `sk_` API keys |

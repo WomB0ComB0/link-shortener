@@ -110,7 +110,7 @@ export type GuardVerdict =
 /** Route-level policies returned by `classifyRequest`. */
 export type RouteLimiterKind = Exclude<
 	LimiterKind,
-	"slow" | "credential" | "login" | "account" | "accountCeiling"
+	"slow" | "credential" | "login" | "account" | "accountCeiling" | "verifyAccount"
 >;
 
 /**
@@ -125,6 +125,12 @@ type CredentialKind = Extract<
 
 /** Credential budgets keyed by the client IP alone. */
 type ClientCredentialKind = Extract<CredentialKind, "credential" | "login">;
+
+/** Budgets charged per authenticated account by a handler (see `chargeAccountBudget`). */
+export type AccountBudgetKind = Extract<LimiterKind, "verifyAccount">;
+
+/** Buckets keyed by something other than the route's client IP. */
+type KeyedKind = CredentialKind | AccountBudgetKind;
 
 export interface GuardPolicy {
 	readonly checkBans: boolean;
@@ -218,6 +224,15 @@ export interface ApiGuard {
 		clientIp: string,
 		options?: CredentialAttemptOptions,
 	): Promise<CredentialReservation>;
+	/**
+	 * Charge one request to `kind`'s budget for an authenticated account, for example
+	 * `user:<id>` once auth has run. Returns `limit` once that budget is spent (nothing
+	 * is charged then). Never throws. NEVER pass a raw credential.
+	 */
+	chargeAccountBudget(
+		kind: AccountBudgetKind,
+		accountKey: string,
+	): Promise<GuardVerdict>;
 }
 
 export class GuardTimeoutError extends Error {
@@ -356,7 +371,7 @@ const STORE_UNAVAILABLE: StoreOutcome<never> = { ok: false };
 
 /** Where a consumed credential attempt was counted, for a later refund. */
 interface CredentialCharge {
-	readonly kind: CredentialKind;
+	readonly kind: KeyedKind;
 	readonly store: "shared" | "local";
 	readonly key: string;
 	/** End of the fixed window the token was taken in. */
@@ -804,16 +819,16 @@ export function createApiGuard({
 		}
 	};
 
-	const windowMsOf = (kind: CredentialKind): number =>
+	const windowMsOf = (kind: KeyedKind): number =>
 		RATE_LIMITS[kind].windowSeconds * 1000;
 
 	/**
-	 * One failed-credential bucket (see `CredentialKind`). `peek` reads without
-	 * consuming; `consume` charges one attempt and reports where it was charged so a
-	 * reservation can refund the same bucket.
+	 * One keyed bucket (see `KeyedKind`). `peek` reads without consuming; `consume`
+	 * charges one attempt and reports where it was charged so a reservation can refund
+	 * the same bucket.
 	 */
-	const evaluateCredentialBucket = async (
-		kind: CredentialKind,
+	const evaluateKeyedBucket = async (
+		kind: KeyedKind,
 		key: string,
 		mode: "peek" | "consume",
 	): Promise<CredentialOutcome> => {
@@ -882,7 +897,7 @@ export function createApiGuard({
 			});
 			return { verdict, ...(charge ? { charge } : {}) };
 		} catch (error) {
-			console.error("API guard could not evaluate credential attempt", error);
+			console.error("API guard could not evaluate a keyed budget", error);
 			return { verdict: ALLOW };
 		}
 	};
@@ -896,7 +911,7 @@ export function createApiGuard({
 		try {
 			const ip = normalizeIp(clientIp);
 			if (isExemptClient(ip)) return { verdict: ALLOW };
-			return await evaluateCredentialBucket(kind, clientBucketKey(ip), mode);
+			return await evaluateKeyedBucket(kind, clientBucketKey(ip), mode);
 		} catch (error) {
 			console.error("API guard could not evaluate credential attempt", error);
 			return { verdict: ALLOW };
@@ -954,7 +969,7 @@ export function createApiGuard({
 					]
 				: [];
 		for (const [kind, key] of accountBuckets) {
-			const outcome = await evaluateCredentialBucket(kind, key, "consume");
+			const outcome = await evaluateKeyedBucket(kind, key, "consume");
 			if (outcome.verdict.kind === "limit") {
 				// Refused before anything is checked, so earlier attempts are given back
 				await refundAll(charges);
@@ -982,6 +997,11 @@ export function createApiGuard({
 			(await evaluateClientCredential("credential", clientIp, "consume"))
 				.verdict,
 		reserveLoginAttempt,
+		chargeAccountBudget: async (kind, accountKey) => {
+			const key = accountKey.trim();
+			if (!key) return ALLOW;
+			return (await evaluateKeyedBucket(kind, key, "consume")).verdict;
+		},
 	};
 }
 

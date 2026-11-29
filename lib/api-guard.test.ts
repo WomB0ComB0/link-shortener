@@ -69,6 +69,7 @@ function makeBackend(
 			login: makeLimiter(ok),
 			account: makeLimiter(ok),
 			accountCeiling: makeLimiter(ok),
+			verifyAccount: makeLimiter(ok),
 		},
 	};
 }
@@ -868,6 +869,44 @@ describe("API guard & distributed rate limiter", () => {
 			}),
 		).resolves.toMatchObject({
 			verdict: { kind: "limit", policy: "accountCeiling", fallback: true },
+		});
+	});
+
+	it("charges a per-account budget, refusing once it is spent", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({ getBackend: () => memory.backend });
+		const budget = RATE_LIMITS.verifyAccount.tokens;
+
+		for (let i = 0; i < budget; i++) {
+			await expect(
+				guard.chargeAccountBudget("verifyAccount", "user:alice"),
+			).resolves.toMatchObject({ kind: "allow" });
+		}
+		await expect(
+			guard.chargeAccountBudget("verifyAccount", "user:alice"),
+		).resolves.toMatchObject({
+			kind: "limit",
+			policy: "verifyAccount",
+			windowSeconds: RATE_LIMITS.verifyAccount.windowSeconds,
+		});
+		await expect(
+			guard.chargeAccountBudget("verifyAccount", "user:bob"),
+		).resolves.toMatchObject({ kind: "allow" });
+		expect(memory.charged.verifyAccount).toHaveLength(budget + 2);
+	});
+
+	it("keeps the per-account budget through the local fallback when Redis is down", async () => {
+		const guard = createApiGuard({ getBackend: () => null });
+		const budget = RATE_LIMITS.verifyAccount.localFallbackLimit;
+		for (let i = 0; i < budget; i++) {
+			await guard.chargeAccountBudget("verifyAccount", "user:carol");
+		}
+		await expect(
+			guard.chargeAccountBudget("verifyAccount", "user:carol"),
+		).resolves.toMatchObject({
+			kind: "limit",
+			policy: "verifyAccount",
+			fallback: true,
 		});
 	});
 
