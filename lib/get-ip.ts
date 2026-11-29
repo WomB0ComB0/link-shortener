@@ -16,6 +16,53 @@
 
 import type { H3Event } from "h3";
 
+/**
+ * Which proxy in front of the app sets the client-IP header:
+ * - `vercel`: Vercel's edge (`x-vercel-forwarded-for`, then `x-real-ip`, then `x-forwarded-for`)
+ * - `cloudflare`: Cloudflare (`cf-connecting-ip`)
+ * - `traefik`: Traefik or any reverse proxy that overwrites `x-real-ip`
+ * - `none`: no trusted proxy; only the socket address is used
+ */
+export type TrustedProxy = "vercel" | "cloudflare" | "traefik" | "none";
+
+const TRUSTED_PROXIES: ReadonlySet<string> = new Set<TrustedProxy>([
+	"vercel",
+	"cloudflare",
+	"traefik",
+	"none",
+]);
+
+/**
+ * Build-time default set by `nitro.replace` in `nuxt.config.ts` (`"vercel"` for
+ * builds on Vercel, otherwise empty). Undefined outside a Nitro build, e.g. in tests.
+ */
+declare const __LINKS_DEFAULT_TRUSTED_PROXY__: string | undefined;
+
+const isTrustedProxy = (value: string | undefined): value is TrustedProxy =>
+	value !== undefined && TRUSTED_PROXIES.has(value);
+
+/**
+ * Resolve the trusted proxy: `TRUSTED_PROXY` when set (an unknown value means
+ * `none`), else `vercel` on a Vercel runtime or build, else `none`.
+ *
+ * Headers are only trusted when the named proxy overwrites them; anything else a
+ * client could set itself to dodge per-IP limits, the credential cap and bans.
+ */
+export function resolveTrustedProxy(
+	env: Readonly<Record<string, string | undefined>> = process.env,
+): TrustedProxy {
+	const configured = env.TRUSTED_PROXY?.trim().toLowerCase();
+	if (configured) {
+		return isTrustedProxy(configured) ? configured : "none";
+	}
+	if (env.VERCEL === "1") return "vercel";
+	const buildDefault =
+		typeof __LINKS_DEFAULT_TRUSTED_PROXY__ === "string"
+			? __LINKS_DEFAULT_TRUSTED_PROXY__
+			: undefined;
+	return isTrustedProxy(buildDefault) ? buildDefault : "none";
+}
+
 const first = (
 	value: string | string[] | null | undefined,
 ): string | undefined => {
@@ -23,31 +70,26 @@ const first = (
 	return Array.isArray(value) ? value[0]?.trim() : value.split(",")[0]?.trim();
 };
 
+const PROXY_HEADERS: Record<TrustedProxy, readonly string[]> = {
+	vercel: ["x-vercel-forwarded-for", "x-real-ip", "x-forwarded-for"],
+	cloudflare: ["cf-connecting-ip"],
+	traefik: ["x-real-ip"],
+	none: [],
+};
+
 /**
- * Extracts the originating client IP address in spoofing-resistant header order.
- *
- * Priority:
- * 1. `x-vercel-forwarded-for` (overwritten by Vercel Edge; cannot be spoofed on Vercel)
- * 2. `x-real-ip` (overwritten by Vercel / Nginx reverse proxies)
- * 3. `cf-connecting-ip` (Cloudflare proxy deployments)
- * 4. `x-forwarded-for` (first hop in proxy chain)
- * 5. Direct socket `remoteAddress`
- * 6. `""` (empty string -> maps to `"unknown"` rate-limit bucket, never `"127.0.0.1"` loopback bypass)
+ * The originating client IP: the first value of the trusted proxy's header, else the
+ * socket address, else `""` (the `"unknown"` rate-limit bucket, never a loopback
+ * bypass). Headers of other proxies are ignored, since a client can set them.
  */
-export function getClientIP(event: H3Event): string {
-	const headers = event.headers;
-
-	const vercelIp = first(headers?.get("x-vercel-forwarded-for"));
-	if (vercelIp) return vercelIp;
-
-	const realIp = first(headers?.get("x-real-ip"));
-	if (realIp) return realIp;
-
-	const cfIp = first(headers?.get("cf-connecting-ip"));
-	if (cfIp) return cfIp;
-
-	const xff = first(headers?.get("x-forwarded-for"));
-	if (xff) return xff;
+export function getClientIP(
+	event: H3Event,
+	proxy: TrustedProxy = resolveTrustedProxy(),
+): string {
+	for (const name of PROXY_HEADERS[proxy]) {
+		const value = first(event.headers?.get(name));
+		if (value) return value;
+	}
 
 	const remote = event.node?.req?.socket?.remoteAddress?.trim();
 	if (remote) return remote;

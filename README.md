@@ -105,11 +105,12 @@ The complete template is in [`.env.example`](./.env.example). Key variables:
 | `URLHAUS_AUTH_KEY` | Optional Abuse.ch URLhaus Auth-Key (complements zero-key Cloudflare/Quad9 DNSBLs) |
 | `SECURITY_REQUIRE_SAFE_BROWSING` | Optional (`true`) to fail closed when Safe Browsing is unreachable |
 | `ADMIN_BYPASS_SECRET` | Optional server-side verification bypass secret (`>= 16` chars, constant-time verified) |
+| `TRUSTED_PROXY` | Proxy whose client-IP header is trusted: `vercel`, `cloudflare`, `traefik` or `none` (see below) |
 | `HEALTH_METRICS_TOKEN` | Optional bearer token (`>= 32` chars) that unlocks dependency and rate-limiter metrics on `/api/health`; without it the endpoint returns only the overall status |
 
 Never commit `.env` or production secrets.
 
-Client-IP rate limits, bans, and the credential cap trust the client IP set by Vercel's edge (`x-vercel-forwarded-for`, see `lib/get-ip.ts`). Behind another proxy or in a self-hosted container, make sure the proxy overwrites the forwarded-IP headers, or the limits can be bypassed.
+Client-IP rate limits, bans, and the credential cap read the client IP from the header of one trusted proxy only (`lib/get-ip.ts`), chosen by `TRUSTED_PROXY`: `vercel` (`x-vercel-forwarded-for`), `cloudflare` (`cf-connecting-ip`), `traefik` (`x-real-ip`, for any proxy that overwrites it) or `none` (socket address). It defaults to `vercel` for Vercel builds and runtimes and to `none` elsewhere; headers of other proxies are ignored because clients can set them. Set it explicitly in production, for example `TRUSTED_PROXY=traefik` behind the Traefik setup in `docker/docker-compose.yml`.
 
 ## HTTP API
 

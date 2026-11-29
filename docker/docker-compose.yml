@@ -10,6 +10,8 @@ services:
         - ...
     environment:
       - ...
+      # Traefik overwrites X-Real-Ip; trust only that header for client IPs
+      - TRUSTED_PROXY=traefik
     networks:
       - proxy
     labels:

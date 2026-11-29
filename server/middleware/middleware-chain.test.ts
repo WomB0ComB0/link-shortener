@@ -1,7 +1,7 @@
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanMiddleware } from "nitropack/core";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RATE_LIMITS } from "../../lib/rate-limit";
 import {
 	createMemoryGuardBackend,
@@ -97,6 +97,8 @@ async function statusOf(event: ReturnType<typeof apiRequest>) {
 
 describe("rate-limit + auth middleware chain", () => {
 	beforeAll(async () => {
+		// The requests below carry Vercel's client-IP header
+		vi.stubEnv("TRUSTED_PROXY", "vercel");
 		const order = await nitroMiddlewareOrder();
 		chain = await Promise.all(
 			order.flatMap((file) => {
@@ -104,6 +106,10 @@ describe("rate-limit + auth middleware chain", () => {
 				return load ? [load().then((mod) => mod.default)] : [];
 			}),
 		);
+	});
+
+	afterAll(() => {
+		vi.unstubAllEnvs();
 	});
 
 	beforeEach(() => {
