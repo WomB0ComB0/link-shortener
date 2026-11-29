@@ -54,7 +54,43 @@ export const RESERVED_ALIASES: ReadonlySet<string> = new Set([
 	"sw",
 	"opengraph-image",
 	"twitter-image",
+	// Framework and hosting internals. Nuxt fetches `/__nuxt_error` in-process to
+	// render every HTML error page, so a short link there would hijack them all.
+	// The leading "_" / "." rule below already covers these; they are listed so
+	// the intent survives any change to that rule.
+	"__nuxt",
+	"__nuxt_error",
+	"__nuxt_island",
+	"_payload",
+	"_fonts",
+	"_ipx",
+	"_vercel",
+	"_nitro",
+	"__nitro",
+	"_openapi",
+	"_scalar",
+	"_swagger",
+	".well-known",
 ]);
+
+// Leading characters reserved for framework, platform, and dotfile paths
+// (`_nuxt`, `__nuxt_error`, `_fonts`, `_vercel`, `.well-known`, ...)
+const RESERVED_ALIAS_PREFIX = /^[_.]/;
+
+/** True when an alias starts with a character reserved for internal paths. */
+export function hasReservedAliasPrefix(alias: string): boolean {
+	return RESERVED_ALIAS_PREFIX.test(alias);
+}
+
+/**
+ * True when an alias or short code must never resolve as a short link: it is a
+ * reserved route name (case-insensitive) or starts with "_" or ".".
+ */
+export function isReservedAlias(alias: string): boolean {
+	return (
+		hasReservedAliasPrefix(alias) || RESERVED_ALIASES.has(alias.toLowerCase())
+	);
+}
 
 // Rate limiting configuration
 export const RATE_LIMITS = {

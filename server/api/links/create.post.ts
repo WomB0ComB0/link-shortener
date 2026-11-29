@@ -19,8 +19,8 @@ import { createError, defineEventHandler, getHeader, readBody } from "h3";
 import { CREATE_SHORT_LINK } from "../../../lib/graphql/operations";
 import { invalidateRedirectCache } from "../../../server/cache/redirect-cache";
 import {
+	isReservedAlias,
 	MAX_CODE_GEN_RETRIES,
-	RESERVED_ALIASES,
 } from "../../../server/constants/index";
 import { metrics } from "../../../server/observability/metrics";
 import {
@@ -161,8 +161,8 @@ export default defineEventHandler(async (event) => {
 	const isPublic = validatedBody.isPublic === true;
 	const originalUrl = normalizeDestinationUrl(validatedBody.originalUrl);
 
-	// Prevent route shadowing with reserved application paths
-	if (customAlias && RESERVED_ALIASES.has(customAlias.toLowerCase())) {
+	// Prevent shadowing app routes and "_"/"." framework paths (e.g. /__nuxt_error)
+	if (customAlias && isReservedAlias(customAlias)) {
 		throw createError({
 			statusCode: 400,
 			statusMessage: "Bad Request",
