@@ -25,6 +25,13 @@ import type { H3Event } from "h3";
  */
 export type TrustedProxy = "vercel" | "cloudflare" | "traefik" | "none";
 
+/**
+ * `nitro-dev`: the local Nitro dev server, whose own proxy reaches the app over a
+ * socket file and appends the client address to `x-forwarded-for`. Chosen only for
+ * dev builds, never through `TRUSTED_PROXY`.
+ */
+export type ClientIpSource = TrustedProxy | "nitro-dev";
+
 const TRUSTED_PROXIES: ReadonlySet<string> = new Set<TrustedProxy>([
 	"vercel",
 	"cloudflare",
@@ -32,62 +39,79 @@ const TRUSTED_PROXIES: ReadonlySet<string> = new Set<TrustedProxy>([
 	"none",
 ]);
 
-/**
- * Build-time default set by `nitro.replace` in `nuxt.config.ts` (`"vercel"` for
- * builds on Vercel, otherwise empty). Undefined outside a Nitro build, e.g. in tests.
- */
-declare const __LINKS_DEFAULT_TRUSTED_PROXY__: string | undefined;
-
 const isTrustedProxy = (value: string | undefined): value is TrustedProxy =>
 	value !== undefined && TRUSTED_PROXIES.has(value);
 
+/** What the build says about where it runs; Nitro fills these in at build time. */
+export interface BuildTarget {
+	/** Nitro preset, for example `vercel` or `node-server`. */
+	readonly preset?: string;
+	/** True for `nuxt dev`. */
+	readonly dev?: boolean;
+}
+
+// `import.meta.preset` and `import.meta.dev` are replaced with literals by Nitro;
+// outside a Nitro build (tests) they are undefined.
+const NITRO_BUILD: BuildTarget = {
+	preset:
+		typeof import.meta.preset === "string" ? import.meta.preset : undefined,
+	dev: import.meta.dev === true,
+};
+
 /**
- * Resolve the trusted proxy: `TRUSTED_PROXY` when set (an unknown value means
- * `none`), else `vercel` on a Vercel runtime or build, else `none`.
+ * Resolve where the client IP comes from: `TRUSTED_PROXY` when set (an unknown
+ * value means `none`), else `vercel` on a Vercel runtime or Vercel build, else the
+ * dev server's own proxy in `nuxt dev`, else `none`.
  *
  * Headers are only trusted when the named proxy overwrites them; anything else a
  * client could set itself to dodge per-IP limits, the credential cap and bans.
  */
 export function resolveTrustedProxy(
 	env: Readonly<Record<string, string | undefined>> = process.env,
-): TrustedProxy {
+	build: BuildTarget = NITRO_BUILD,
+): ClientIpSource {
 	const configured = env.TRUSTED_PROXY?.trim().toLowerCase();
 	if (configured) {
 		return isTrustedProxy(configured) ? configured : "none";
 	}
-	if (env.VERCEL === "1") return "vercel";
-	const buildDefault =
-		typeof __LINKS_DEFAULT_TRUSTED_PROXY__ === "string"
-			? __LINKS_DEFAULT_TRUSTED_PROXY__
-			: undefined;
-	return isTrustedProxy(buildDefault) ? buildDefault : "none";
+	if (env.VERCEL === "1" || build.preset?.startsWith("vercel")) return "vercel";
+	if (build.dev) return "nitro-dev";
+	return "none";
 }
 
-const first = (
-	value: string | string[] | null | undefined,
-): string | undefined => {
-	if (!value) return undefined;
-	return Array.isArray(value) ? value[0]?.trim() : value.split(",")[0]?.trim();
-};
+const firstEntry = (value: string | null | undefined): string | undefined =>
+	value?.split(",")[0]?.trim() || undefined;
 
-const PROXY_HEADERS: Record<TrustedProxy, readonly string[]> = {
-	vercel: ["x-vercel-forwarded-for", "x-real-ip", "x-forwarded-for"],
-	cloudflare: ["cf-connecting-ip"],
-	traefik: ["x-real-ip"],
+const lastEntry = (value: string | null | undefined): string | undefined =>
+	value?.split(",").at(-1)?.trim() || undefined;
+
+const PROXY_HEADERS: Record<
+	ClientIpSource,
+	ReadonlyArray<readonly [string, (value: string | null) => string | undefined]>
+> = {
+	vercel: [
+		["x-vercel-forwarded-for", firstEntry],
+		["x-real-ip", firstEntry],
+		["x-forwarded-for", firstEntry],
+	],
+	cloudflare: [["cf-connecting-ip", firstEntry]],
+	traefik: [["x-real-ip", firstEntry]],
+	// The dev proxy appends the address it saw, so the last entry is the real one
+	"nitro-dev": [["x-forwarded-for", lastEntry]],
 	none: [],
 };
 
 /**
- * The originating client IP: the first value of the trusted proxy's header, else the
- * socket address, else `""` (the `"unknown"` rate-limit bucket, never a loopback
- * bypass). Headers of other proxies are ignored, since a client can set them.
+ * The originating client IP: the trusted proxy's header, else the socket address,
+ * else `""` (the `"unknown"` rate-limit bucket, never a loopback bypass). Headers of
+ * other proxies are ignored, since a client can set them.
  */
 export function getClientIP(
 	event: H3Event,
-	proxy: TrustedProxy = resolveTrustedProxy(),
+	source: ClientIpSource = resolveTrustedProxy(),
 ): string {
-	for (const name of PROXY_HEADERS[proxy]) {
-		const value = first(event.headers?.get(name));
+	for (const [name, pick] of PROXY_HEADERS[source]) {
+		const value = pick(event.headers?.get(name) ?? null);
 		if (value) return value;
 	}
 

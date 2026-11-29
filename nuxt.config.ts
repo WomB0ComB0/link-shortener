@@ -157,13 +157,6 @@ export default defineNuxtConfig({
 	},
 
 	nitro: {
-		replace: {
-			// Default trusted proxy for client IPs (lib/get-ip.ts): builds on Vercel trust
-			// Vercel's edge headers. TRUSTED_PROXY at runtime always wins.
-			__LINKS_DEFAULT_TRUSTED_PROXY__: JSON.stringify(
-				process.env.VERCEL ? "vercel" : "",
-			),
-		},
 		esbuild: {
 			options: {
 				target: "esnext",

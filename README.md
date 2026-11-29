@@ -111,7 +111,7 @@ The complete template is in [`.env.example`](./.env.example). Key variables:
 
 Never commit `.env` or production secrets.
 
-Client-IP rate limits, bans, and the credential cap read the client IP from the header of one trusted proxy only (`lib/get-ip.ts`), chosen by `TRUSTED_PROXY`: `vercel` (`x-vercel-forwarded-for`), `cloudflare` (`cf-connecting-ip`), `traefik` (`x-real-ip`, for any proxy that overwrites it) or `none` (socket address). It defaults to `vercel` for Vercel builds and runtimes and to `none` elsewhere; headers of other proxies are ignored because clients can set them. Set it explicitly in production, for example `TRUSTED_PROXY=traefik` behind the Traefik setup in `docker/docker-compose.yml`.
+Client-IP rate limits, bans, and the credential cap read the client IP from the header of one trusted proxy only (`lib/get-ip.ts`), chosen by `TRUSTED_PROXY`: `vercel` (`x-vercel-forwarded-for`), `cloudflare` (`cf-connecting-ip`), `traefik` (`x-real-ip`, for any proxy that overwrites it) or `none` (socket address). It defaults to `vercel` for Vercel builds and runtimes, to the dev server's own proxy under `nuxt dev`, and to `none` elsewhere; headers of other proxies are ignored because clients can set them. Set it explicitly in production, for example `TRUSTED_PROXY=traefik` behind the Traefik setup in `docker/docker-compose.yml`.
 
 ## HTTP API
 

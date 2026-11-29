@@ -40,9 +40,24 @@ describe("trusted proxy resolution", () => {
 		);
 	});
 
-	it("defaults to vercel on a Vercel runtime and to none elsewhere", () => {
-		expect(resolveTrustedProxy({ VERCEL: "1" })).toBe("vercel");
+	it("defaults to vercel on a Vercel runtime or build, and to none elsewhere", () => {
+		expect(resolveTrustedProxy({ VERCEL: "1" }, {})).toBe("vercel");
+		expect(resolveTrustedProxy({}, { preset: "vercel" })).toBe("vercel");
+		expect(resolveTrustedProxy({}, { preset: "node-server" })).toBe("none");
+		expect(resolveTrustedProxy({}, {})).toBe("none");
+		// Outside a Nitro build (as here) nothing is known about the target
 		expect(resolveTrustedProxy({})).toBe("none");
+	});
+
+	it("reads the dev server's own proxy in nuxt dev unless configured otherwise", () => {
+		expect(resolveTrustedProxy({}, { dev: true, preset: "nitro-dev" })).toBe(
+			"nitro-dev",
+		);
+		expect(
+			resolveTrustedProxy({ TRUSTED_PROXY: "none" }, { dev: true }),
+		).toBe("none");
+		// Never selectable at runtime
+		expect(resolveTrustedProxy({ TRUSTED_PROXY: "nitro-dev" }, {})).toBe("none");
 	});
 
 	it("reads process.env by default", () => {
@@ -104,6 +119,18 @@ describe("client IP helpers", () => {
 				"traefik",
 			),
 		).toBe("172.18.0.2");
+	});
+
+	it("takes the last x-forwarded-for entry from the dev server's proxy", () => {
+		expect(
+			getClientIP(
+				eventWithHeaders({ "x-forwarded-for": "203.0.113.9, 127.0.0.1" }),
+				"nitro-dev",
+			),
+		).toBe("127.0.0.1");
+		expect(
+			getClientIP(eventWithHeaders({ "x-real-ip": "203.0.113.2" }, "::1"), "nitro-dev"),
+		).toBe("::1");
 	});
 
 	it("uses only the socket address without a trusted proxy", () => {
