@@ -97,6 +97,7 @@
 <script lang="ts" setup>
 import { computed, onMounted, ref } from "vue";
 import { useAuth, useFetcher } from "../composables";
+import { PAGE_CARDS } from "../constants/page-cards";
 
 const { get: fetchGet, FetcherError } = useFetcher();
 const { isAuthenticated, logout, syncFromStorage } = useAuth();
@@ -177,9 +178,7 @@ async function handleLogout() {
 }
 
 usePageSeo({
-	title: "Dashboard",
-	description:
-		"Manage your short links, monitor destination health, and inspect click analytics.",
+	...PAGE_CARDS.dashboard,
 	path: "/dashboard",
 	noIndex: true,
 });

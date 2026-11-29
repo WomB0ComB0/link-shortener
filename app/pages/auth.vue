@@ -248,6 +248,7 @@
 <script lang="ts" setup>
 import { computed, ref } from "vue";
 import { useAuth, useFetcher } from "../composables";
+import { PAGE_CARDS } from "../constants/page-cards";
 
 const { post: fetchPost, FetcherError } = useFetcher();
 const { setSession } = useAuth();
@@ -313,9 +314,7 @@ async function handleSubmit() {
 }
 
 usePageSeo({
-	title: "Sign In",
-	description:
-		"Sign in or create an account to manage short links, custom aliases, and API keys.",
+	...PAGE_CARDS.auth,
 	path: "/auth",
 });
 </script>

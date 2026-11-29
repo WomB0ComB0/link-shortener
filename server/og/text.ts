@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { SITE_TAGLINE } from "./constants";
+import { findPageCard } from "../../app/constants/page-cards";
 
 export const PAGE_TITLE_MAX = 80;
 export const PAGE_DESCRIPTION_MAX = 160;
@@ -73,12 +73,20 @@ export interface PageCardText {
 	readonly description: string;
 }
 
+/**
+ * The page card for `/api/og?title=...`, or `null` (render the site card).
+ *
+ * Only cards registered in `PAGE_CARDS` render, looked up by title, and their
+ * registered description is used whatever the query says. Arbitrary text never
+ * reaches a branded image, and the render cache stays bounded by the registry.
+ */
 export function readPageCard(params: URLSearchParams): PageCardText | null {
 	const title = oneLine(params.get("title"));
 	if (!title) return null;
-	const description = oneLine(params.get("description")) || SITE_TAGLINE;
+	const card = findPageCard(title);
+	if (!card) return null;
 	return {
-		title: clipText(title, PAGE_TITLE_MAX),
-		description: clipText(description, PAGE_DESCRIPTION_MAX),
+		title: clipText(card.title, PAGE_TITLE_MAX),
+		description: clipText(card.description, PAGE_DESCRIPTION_MAX),
 	};
 }

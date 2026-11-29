@@ -128,7 +128,7 @@ Client-IP rate limits, bans, and the credential cap trust the client IP set by V
 | `POST /api/auth/logout`, `GET /api/auth/me` | Session | `api` (30/60s token bucket) | End or read the current session |
 | `POST /api/keys/create`, `GET /list`, `POST /revoke` | Interactive session only | `api` (30/60s token bucket) | Manage SHA-256 hashed `sk_` API keys |
 | `GET /api/health` | Public status / `HEALTH_METRICS_TOKEN` for metrics | Exempt | Public: `healthy` (`200`) or `degraded` (`503`). With `Authorization: Bearer <HEALTH_METRICS_TOKEN>`: Hasura/Redis latency, redirect SLO (`p50`/`p95`/`p99`), cache hit ratio, & rate-limiter metrics |
-| `GET /api/og`, `/opengraph-image`, `/twitter-image` | Public | Exempt | Dynamic `1200x630` Live Console OpenGraph PNG cards |
+| `GET /api/og`, `/opengraph-image`, `/twitter-image` | Public | Exempt | `1200x630` Live Console OpenGraph PNG cards (`/api/og` renders only the page cards registered in `app/constants/page-cards.ts`, otherwise the site card) |
 
 All rate-limited responses emit both IETF draft headers (`RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`) and legacy `X-RateLimit-*` headers, plus RFC 9110 `Retry-After` on `429`.
 

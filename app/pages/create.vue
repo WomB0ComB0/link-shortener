@@ -434,6 +434,7 @@ import { computed, onMounted, ref } from "vue";
 import type { CreateShortLinkResponse } from "../../server/schemas";
 import type { StatusTone } from "../components/StatusDot.vue";
 import { useAuth, useCopyToClipboard, useFetcher } from "../composables";
+import { PAGE_CARDS } from "../constants/page-cards";
 
 const { get: fetchGet, post: fetchPost, FetcherError } = useFetcher();
 const { isAuthenticated, sessionChecked, syncFromStorage, refreshUser } =
@@ -763,9 +764,7 @@ function copyResult() {
 }
 
 usePageSeo({
-	title: "Create Short Link",
-	description:
-		"Shorten and security-verify a destination URL with 6-stage phishing, malware, SSL, and DNS checks.",
+	...PAGE_CARDS.create,
 	path: "/create",
 });
 </script>

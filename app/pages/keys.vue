@@ -50,6 +50,7 @@
 <script lang="ts" setup>
 import { onMounted } from "vue";
 import { useAuth } from "../composables";
+import { PAGE_CARDS } from "../constants/page-cards";
 
 const router = useRouter();
 const { isAuthenticated, logout, syncFromStorage } = useAuth();
@@ -69,9 +70,7 @@ async function handleLogout() {
 }
 
 usePageSeo({
-	title: "API Keys",
-	description:
-		"Mint and revoke hashed sk_ API keys for programmatic link shortening on links.mikeodnis.dev.",
+	...PAGE_CARDS.keys,
 	path: "/keys",
 	noIndex: true,
 });

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PWA_MANIFEST, THEME_COLOR } from "../../app/config/pwa";
+import { PAGE_CARDS } from "../../app/constants/page-cards";
 import { buildOgImageUrl } from "../../app/composables/use-page-seo";
 import { createPageCard, createSiteCard } from "./cards";
 import { OG_IMAGE_SIZE, SITE_TAGLINE } from "./constants";
@@ -41,10 +42,36 @@ describe("Dynamic OpenGraph cards & Live Console PWA manifest", () => {
 
 		expect(readPageCard(new URLSearchParams())).toBeNull();
 		expect(readPageCard(new URLSearchParams("title=   \n\t  "))).toBeNull();
+	});
+
+	it("renders only registered page cards, with their registered description", () => {
 		expect(readPageCard(new URLSearchParams("title=API+Keys"))).toEqual({
-			title: "API Keys",
-			description: SITE_TAGLINE,
+			title: PAGE_CARDS.keys.title,
+			description: PAGE_CARDS.keys.description,
 		});
+		// The description in the query is ignored for a registered title
+		expect(
+			readPageCard(
+				new URLSearchParams("title=Sign+In&description=Your+account+is+locked"),
+			),
+		).toEqual(PAGE_CARDS.auth);
+		// Unknown titles fall back to the site card (null)
+		expect(
+			readPageCard(new URLSearchParams("title=Account+suspended+-+verify+now")),
+		).toBeNull();
+		expect(readPageCard(new URLSearchParams("title=sign+in"))).toBeNull();
+	});
+
+	it("registers every page that uses a dynamic OG card", () => {
+		const root = process.cwd();
+		for (const page of ["auth", "create", "dashboard", "keys", "offline"]) {
+			const source = readFileSync(join(root, `app/pages/${page}.vue`), "utf8");
+			expect(source, page).toContain(`...PAGE_CARDS.${page},`);
+		}
+		for (const card of Object.values(PAGE_CARDS)) {
+			expect(card.title.length).toBeLessThanOrEqual(80);
+			expect(card.description.length).toBeLessThanOrEqual(160);
+		}
 	});
 
 	it("builds canonical OG image URLs for site and subpages", () => {
