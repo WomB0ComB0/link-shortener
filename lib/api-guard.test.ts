@@ -771,9 +771,61 @@ describe("API guard & distributed rate limiter", () => {
 		expect(memory.charged.credential).not.toContain(ip);
 	});
 
-	it("still charges the account buckets for loopback clients", async () => {
+	it("limits, bans and budgets loopback clients like any other outside dev builds", async () => {
 		const memory = createMemoryGuardBackend();
+		// The default outside a Nitro dev build (as here)
 		const guard = createApiGuard({ getBackend: () => memory.backend });
+
+		await guard.check({
+			method: "POST",
+			pathname: "/api/auth/login",
+			clientIp: "127.0.0.1",
+		});
+		expect(memory.charged.auth).toEqual(["127.0.0.1"]);
+
+		for (let i = 0; i < RATE_LIMITS.credential.tokens; i++) {
+			await guard.recordCredentialFailure("::1");
+		}
+		await expect(guard.checkCredentialLockout("::1")).resolves.toMatchObject({
+			kind: "limit",
+			policy: "credential",
+		});
+		await guard.reserveLoginAttempt("127.0.0.1");
+		expect(memory.charged.login).toEqual(["127.0.0.1"]);
+
+		memory.bannedIps.add("127.0.0.1");
+		await expect(
+			guard.check({ method: "GET", pathname: "/api/links/me", clientIp: "127.0.0.1" }),
+		).resolves.toEqual({ kind: "ban" });
+	});
+
+	it("exempts loopback clients from per-IP limits only when asked (dev builds)", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({
+			getBackend: () => memory.backend,
+			exemptLoopback: true,
+		});
+		memory.bannedIps.add("127.0.0.1");
+
+		await expect(
+			guard.check({ method: "POST", pathname: "/api/auth/login", clientIp: "127.0.0.1" }),
+		).resolves.toEqual({ kind: "allow" });
+		for (let i = 0; i < RATE_LIMITS.credential.tokens * 2; i++) {
+			await guard.recordCredentialFailure("::1");
+		}
+		await expect(guard.checkCredentialLockout("::1")).resolves.toEqual({
+			kind: "allow",
+		});
+		expect(memory.charged.auth).toHaveLength(0);
+		expect(memory.charged.credential).toHaveLength(0);
+	});
+
+	it("still charges the account buckets for exempt loopback clients", async () => {
+		const memory = createMemoryGuardBackend();
+		const guard = createApiGuard({
+			getBackend: () => memory.backend,
+			exemptLoopback: true,
+		});
 
 		await guard.reserveLoginAttempt("127.0.0.1", {
 			accountKey: "acct-loopback",

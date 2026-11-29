@@ -44,6 +44,7 @@
 
 import type { Redis } from "@upstash/redis";
 import { BAN_KEYS, isActiveScore, MAX_ACTIVE_CIDRS } from "./ban-keys";
+import { isLoopbackExempt } from "./get-ip";
 import { findMatchingCidr, isLoopbackIp, normalizeIp, rateLimitKey } from "./ip";
 import { LocalSlidingWindowLimiter } from "./local-fallback-limiter";
 import {
@@ -162,6 +163,12 @@ export interface ApiGuardOptions {
 	readonly onEvent?: (event: GuardTelemetryEvent) => void;
 	/** Enable bounded in-process fallback when Redis is degraded/circuit-open (default: true). */
 	readonly enableLocalFallback?: boolean;
+	/**
+	 * Let loopback clients skip rate limits, bans and the per-IP credential budgets
+	 * (default: dev builds only, see `isLoopbackExempt`). Per-account login budgets
+	 * apply either way.
+	 */
+	readonly exemptLoopback?: boolean;
 }
 
 export interface CredentialAttemptOptions {
@@ -528,10 +535,13 @@ export function createApiGuard({
 	report,
 	onEvent,
 	enableLocalFallback = true,
+	exemptLoopback = isLoopbackExempt(),
 }: ApiGuardOptions): ApiGuard {
 	let skipUntil = 0;
 	let consecutiveFailures = 0;
 	const localLimiter = new LocalSlidingWindowLimiter(2048);
+	const isExemptClient = (ip: string | null): boolean =>
+		exemptLoopback && ip !== null && isLoopbackIp(ip);
 
 	const emitEvent = (event: GuardTelemetryEvent): void => {
 		if (!onEvent) return;
@@ -612,7 +622,7 @@ export function createApiGuard({
 			policy = classifyRequest(request.method, request.pathname);
 			if (!policy) return ALLOW;
 			ip = normalizeIp(request.clientIp);
-			if (ip && isLoopbackIp(ip)) return ALLOW;
+			if (isExemptClient(ip)) return ALLOW;
 
 			if (startedAt < skipUntil) {
 				const fallbackVerdict = evaluateLocalFallback(
@@ -877,7 +887,7 @@ export function createApiGuard({
 		}
 	};
 
-	/** A per-client-IP credential budget; loopback clients are never limited. */
+	/** A per-client-IP credential budget; exempt loopback clients are not limited. */
 	const evaluateClientCredential = async (
 		kind: ClientCredentialKind,
 		clientIp: string,
@@ -885,7 +895,7 @@ export function createApiGuard({
 	): Promise<CredentialOutcome> => {
 		try {
 			const ip = normalizeIp(clientIp);
-			if (ip && isLoopbackIp(ip)) return { verdict: ALLOW };
+			if (isExemptClient(ip)) return { verdict: ALLOW };
 			return await evaluateCredentialBucket(kind, clientBucketKey(ip), mode);
 		} catch (error) {
 			console.error("API guard could not evaluate credential attempt", error);

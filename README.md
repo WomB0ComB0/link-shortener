@@ -113,6 +113,8 @@ Never commit `.env` or production secrets.
 
 Client-IP rate limits, bans, and the credential cap read the client IP from the header of one trusted proxy only (`lib/get-ip.ts`), chosen by `TRUSTED_PROXY`: `vercel` (`x-vercel-forwarded-for`), `cloudflare` (`cf-connecting-ip`), `traefik` (`x-real-ip`, for any proxy that overwrites it) or `none` (socket address). It defaults to `vercel` for Vercel builds and runtimes, to the dev server's own proxy under `nuxt dev`, and to `none` elsewhere; headers of other proxies are ignored because clients can set them. Set it explicitly in production, for example `TRUSTED_PROXY=traefik` behind the Traefik setup in `docker/docker-compose.yml`.
 
+Loopback clients (`127.0.0.0/8`, `::1`) skip rate limits, bans, and the per-IP credential budgets only on dev builds (`nuxt dev`, which the e2e tests use). Production builds treat them like any other client: behind a reverse proxy on the same host (for example nginx forwarding to `127.0.0.1:3000`), every request arrives from loopback unless `TRUSTED_PROXY` names that proxy, so all clients would share one bucket. The server logs `[ip] Requests arrive through a proxy on this host that TRUSTED_PROXY does not name ...` once when it sees that setup. Configure the proxy to overwrite `X-Real-IP` and set `TRUSTED_PROXY=traefik`, or put the app behind Cloudflare with `TRUSTED_PROXY=cloudflare`.
+
 ## HTTP API
 
 ### Core Endpoints

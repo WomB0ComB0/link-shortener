@@ -15,6 +15,7 @@
  */
 
 import type { H3Event } from "h3";
+import { isLoopbackIp, normalizeIp } from "./ip";
 
 /**
  * Which proxy in front of the app sets the client-IP header:
@@ -79,6 +80,43 @@ export function resolveTrustedProxy(
 	return "none";
 }
 
+/**
+ * Whether loopback clients (`127.0.0.0/8`, `::1`) skip per-IP rate limits, bans and
+ * the per-IP credential budgets: only on dev builds (`nuxt dev`, which the e2e tests
+ * run against), where every browser is a loopback client.
+ *
+ * Production builds never exempt loopback. Behind a reverse proxy on the same host,
+ * every client reaches the app from loopback unless `TRUSTED_PROXY` names that proxy,
+ * so an exemption there would switch the per-IP limits off for everyone.
+ */
+export function isLoopbackExempt(build: BuildTarget = NITRO_BUILD): boolean {
+	return build.dev === true;
+}
+
+/** Headers a reverse proxy adds; their presence on a loopback socket means one is in front. */
+const FORWARDING_HEADERS = ["forwarded", "x-forwarded-for", "x-real-ip"] as const;
+
+let warnedUnnamedProxy = false;
+
+/**
+ * Log once when requests come through a proxy on this host that `TRUSTED_PROXY` does
+ * not name: every client then shares the loopback address and one rate-limit bucket.
+ */
+function warnIfUnnamedLocalProxy(
+	event: H3Event,
+	remote: string,
+	source: ClientIpSource,
+): void {
+	if (warnedUnnamedProxy || source !== "none") return;
+	const ip = normalizeIp(remote);
+	if (!ip || !isLoopbackIp(ip)) return;
+	if (!FORWARDING_HEADERS.some((name) => event.headers?.get(name))) return;
+	warnedUnnamedProxy = true;
+	console.warn(
+		"[ip] Requests arrive through a proxy on this host that TRUSTED_PROXY does not name, so every client shares the loopback rate-limit bucket. Set TRUSTED_PROXY to that proxy (see README).",
+	);
+}
+
 const firstEntry = (value: string | null | undefined): string | undefined =>
 	value?.split(",")[0]?.trim() || undefined;
 
@@ -116,7 +154,10 @@ export function getClientIP(
 	}
 
 	const remote = event.node?.req?.socket?.remoteAddress?.trim();
-	if (remote) return remote;
+	if (remote) {
+		warnIfUnnamedLocalProxy(event, remote, source);
+		return remote;
+	}
 
 	return "";
 }

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getClientIP, getIpLocation, resolveTrustedProxy } from "./get-ip";
+import {
+	getClientIP,
+	getIpLocation,
+	isLoopbackExempt,
+	resolveTrustedProxy,
+} from "./get-ip";
 
 function eventWithHeaders(
 	headers: Record<string, string>,
@@ -146,5 +151,42 @@ describe("client IP helpers", () => {
 		);
 		expect(getClientIP(eventWithHeaders({}), "vercel")).toBe("");
 		await expect(getIpLocation("203.0.113.1")).resolves.toEqual({});
+	});
+});
+
+describe("loopback exemption", () => {
+	it("exempts loopback clients on dev builds only", () => {
+		expect(isLoopbackExempt({ dev: true, preset: "nitro-dev" })).toBe(true);
+		expect(isLoopbackExempt({ preset: "node-server" })).toBe(false);
+		expect(isLoopbackExempt({ preset: "vercel" })).toBe(false);
+		expect(isLoopbackExempt({})).toBe(false);
+		// Outside a Nitro build (as here) nothing is exempt
+		expect(isLoopbackExempt()).toBe(false);
+	});
+
+	it("warns once when an unnamed proxy on this host forwards requests", async () => {
+		vi.resetModules();
+		const fresh = await import("./get-ip");
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			// Direct loopback calls and named proxies are fine
+			fresh.getClientIP(eventWithHeaders({}, "127.0.0.1"), "none");
+			fresh.getClientIP(
+				eventWithHeaders({ "x-real-ip": "203.0.113.5" }, "127.0.0.1"),
+				"traefik",
+			);
+			expect(warn).not.toHaveBeenCalled();
+
+			const forwarded = eventWithHeaders(
+				{ "x-forwarded-for": "203.0.113.5" },
+				"::ffff:127.0.0.1",
+			);
+			expect(fresh.getClientIP(forwarded, "none")).toBe("::ffff:127.0.0.1");
+			fresh.getClientIP(forwarded, "none");
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(String(warn.mock.calls[0]?.[0])).toContain("TRUSTED_PROXY");
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });
