@@ -20,7 +20,7 @@
  */
 
 import { Schema as S } from "effect";
-import { Client, cacheExchange, fetchExchange } from "@urql/core";
+import { Client, fetchExchange } from "@urql/core";
 
 const DEFAULT_HASURA_TIMEOUT_MS = 2500;
 
@@ -68,7 +68,9 @@ export function getGraphQLClient(): Client {
 
 	client = new Client({
 		url: endpoint,
-		exchanges: [cacheExchange, fetchExchange],
+		// Server-side singleton uses `requestPolicy: "network-only"`; omitting `cacheExchange`
+		// prevents unbounded in-memory result Map growth and phantom mutation re-executions.
+		exchanges: [fetchExchange],
 		fetch: createTimedFetch(resolveTimeoutMs()),
 		fetchOptions: {
 			headers: {

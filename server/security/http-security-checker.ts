@@ -446,6 +446,7 @@ function fetchHeadersAndSnippet(
 				port: parsed.port ? Number(parsed.port) : isHttps ? 443 : 80,
 				path: `${parsed.pathname}${parsed.search}`,
 				method: "GET",
+				agent: false,
 				timeout: timeoutMs,
 				rejectUnauthorized: true,
 				lookup: safeHttpLookup as http.RequestOptions["lookup"],
@@ -465,6 +466,7 @@ function fetchHeadersAndSnippet(
 
 				// Do not read binary/non-HTML bodies at all — close socket immediately
 				if (!isHtml) {
+					res.on?.("error", () => undefined);
 					res.destroy();
 					req.destroy();
 					finish({ statusCode, headers, htmlSnippet: "" });
@@ -522,6 +524,14 @@ function fetchHeadersAndSnippet(
 				});
 			},
 		);
+
+		req.once("upgrade", (res, socket) => {
+			res.on?.("error", () => undefined);
+			res.destroy?.();
+			socket.destroy();
+			req.destroy();
+			fail(new Error("Unexpected protocol upgrade"));
+		});
 
 		req.on("error", (err) => {
 			fail(err);

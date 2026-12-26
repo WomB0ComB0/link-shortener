@@ -161,4 +161,50 @@ describe("HTTP security headers, drive-by payload & HTML cloaking checker", () =
 		expect(result.headerScore).toBe(90);
 		expect(result.errors).toHaveLength(0);
 	});
+
+	it("destroys upgraded socket on unsolicited 101 upgrade without hanging", async () => {
+		const socketDestroy = vi.fn();
+		const resDestroy = vi.fn();
+		const reqDestroy = vi.fn();
+
+		vi.spyOn(https, "request").mockImplementationOnce((() => {
+			const req = new EventEmitter() as any;
+			req.destroy = reqDestroy;
+			req.end = vi.fn(() => {
+				const res = new EventEmitter() as any;
+				res.destroy = resDestroy;
+				req.emit("upgrade", res, { destroy: socketDestroy });
+			});
+			return req;
+		}) as any);
+
+		const result = await checkHttpSecurity("https://upgrade.example/");
+
+		expect(socketDestroy).toHaveBeenCalledTimes(1);
+		expect(resDestroy).toHaveBeenCalledTimes(1);
+		expect(reqDestroy).toHaveBeenCalledTimes(1);
+		expect(result.warnings[0]).toMatch(/Unexpected protocol upgrade/);
+	});
+
+	it("swallows IncomingMessage error during non-HTML early teardown", async () => {
+		vi.spyOn(https, "request").mockImplementationOnce(((_opts: unknown, cb?: (res: any) => void) => {
+			const req = new EventEmitter() as any;
+			req.destroy = vi.fn();
+			req.end = vi.fn(() => {
+				const res = new EventEmitter() as any;
+				res.statusCode = 200;
+				res.headers = { "content-type": "application/pdf" };
+				res.destroy = vi.fn(() => {
+					res.emit("error", new Error("ECONNRESET"));
+				});
+				cb?.(res);
+			});
+			return req;
+		}) as any);
+
+		const result = await checkHttpSecurity("https://docs.example/file.pdf");
+
+		expect(result.isValid).toBe(true);
+		expect(result.contentType).toBe("application/pdf");
+	});
 });
