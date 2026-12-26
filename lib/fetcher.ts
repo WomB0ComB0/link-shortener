@@ -457,7 +457,6 @@ export function fetcher<T = unknown>(
 				attempt,
 			);
 
-			if (onError) onError(validationError);
 			return Effect.fail(validationError);
 		}
 
@@ -510,7 +509,7 @@ export function fetcher<T = unknown>(
 				eff,
 				Effect.timeoutOrElse({
 					duration: Duration.millis(timeout),
-					onTimeout: () =>
+					orElse: () =>
 						Effect.fail(
 							new FetcherError(
 								"Request timed out",
@@ -534,110 +533,114 @@ export function fetcher<T = unknown>(
 		};
 
 		/**
-		 * Executes the HTTP request, handling errors, HTTP status, response parsing, and validation.
+		 * Executes a single HTTP attempt (headers + body read + validation) bounded by `timeout`.
+		 * `onError` is intentionally invoked only once in the outer catch if all retries fail.
 		 */
 		const executeRequest = Effect.gen(function* () {
 			attempt++;
 
-			// Execute the HTTP request and handle network/transport errors
-			const response = yield* pipe(
-				client.execute(req),
-				withTimeout,
-				Effect.mapError((error) => {
-					if (error instanceof FetcherError) return error;
+			return yield* withTimeout(
+				Effect.gen(function* () {
+					// Execute the HTTP request and handle network/transport errors
+					const response = yield* pipe(
+						client.execute(req),
+						Effect.mapError((error) => {
+							if (error instanceof FetcherError) return error;
 
-					return new FetcherError(
-						error instanceof Error ? error.message : String(error),
-						url,
-						undefined,
-						undefined,
-						attempt,
+							return new FetcherError(
+								error instanceof Error ? error.message : String(error),
+								url,
+								undefined,
+								undefined,
+								attempt,
+							);
+						}),
 					);
-				}),
-			);
 
-			// Check for HTTP errors (non-2xx status codes)
-			if (response.status < 200 || response.status >= 300) {
-				const errorText = yield* pipe(
-					response.text,
-					Effect.catch(() => Effect.succeed("")),
-				);
+					// Check for HTTP errors (non-2xx status codes)
+					if (response.status < 200 || response.status >= 300) {
+						const errorText = yield* pipe(
+							response.text,
+							Effect.catch(() => Effect.succeed("")),
+						);
 
-				let errorData: unknown;
-				if (errorText) {
-					try {
-						errorData = JSON.parse(errorText);
-					} catch {
-						errorData = undefined;
+						let errorData: unknown;
+						if (errorText) {
+							try {
+								errorData = JSON.parse(errorText);
+							} catch {
+								errorData = undefined;
+							}
+						}
+
+						const extractedMessage =
+							errorData && typeof errorData === "object"
+								? typeof (errorData as Record<string, unknown>).message ===
+										"string"
+									? String((errorData as Record<string, unknown>).message)
+									: typeof (errorData as Record<string, unknown>)
+												.statusMessage === "string"
+										? String(
+												(errorData as Record<string, unknown>).statusMessage,
+											)
+										: undefined
+								: undefined;
+
+						// Enhanced error handling for 429 Rate Limit responses
+						const errorMessage =
+							response.status === 429
+								? `Rate limit exceeded (429). Please slow down requests to ${url}`
+								: `HTTP ${response.status}: ${extractedMessage || errorText || "Request failed"}`;
+
+						const error = new FetcherError(
+							errorMessage,
+							url,
+							response.status,
+							errorData,
+							attempt,
+						);
+
+						return yield* Effect.fail(error);
 					}
-				}
 
-				const extractedMessage =
-					errorData && typeof errorData === "object"
-						? typeof (errorData as Record<string, unknown>).message === "string"
-							? String((errorData as Record<string, unknown>).message)
-							: typeof (errorData as Record<string, unknown>).statusMessage ===
-									"string"
-								? String((errorData as Record<string, unknown>).statusMessage)
-								: undefined
-						: undefined;
-
-				// Enhanced error handling for 429 Rate Limit responses
-				const errorMessage =
-					response.status === 429
-						? `Rate limit exceeded (429). Please slow down requests to ${url}`
-						: `HTTP ${response.status}: ${extractedMessage || errorText || "Request failed"}`;
-
-				const error = new FetcherError(
-					errorMessage,
-					url,
-					response.status,
-					errorData,
-					attempt,
-				);
-
-				if (onError) onError(error);
-				return yield* Effect.fail(error);
-			}
-
-			// Parse response data as JSON, with fallback to text and detailed error reporting
-			const rawData = yield* pipe(
-				response.json,
-				Effect.catch((error) => {
-					// Try to get response text for better debugging
-					return pipe(
-						response.text,
-						Effect.flatMap((text) => {
-							const errorMessage = `Failed to parse JSON response. Status: ${response.status}, Content-Type: ${response.headers["Content-Type"] || "unknown"}, Body: ${text.slice(0, 200)}${text.length > 200 ? "..." : ""}`;
-							return Effect.fail(
-								new FetcherError(
-									errorMessage,
-									url,
-									response.status,
-									{ originalError: error, responseText: text },
-									attempt,
+					// Parse response data as JSON, with fallback to text and detailed error reporting
+					const rawData = yield* pipe(
+						response.json,
+						Effect.catch((error) => {
+							// Try to get response text for better debugging
+							return pipe(
+								response.text,
+								Effect.flatMap((text) => {
+									const errorMessage = `Failed to parse JSON response. Status: ${response.status}, Content-Type: ${response.headers["Content-Type"] || "unknown"}, Body: ${text.slice(0, 200)}${text.length > 200 ? "..." : ""}`;
+									return Effect.fail(
+										new FetcherError(
+											errorMessage,
+											url,
+											response.status,
+											{ originalError: error, responseText: text },
+											attempt,
+										),
+									);
+								}),
+								Effect.catch(() =>
+									Effect.fail(
+										new FetcherError(
+											`Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+											url,
+											response.status,
+											undefined,
+											attempt,
+										),
+									),
 								),
 							);
 						}),
-						Effect.catch(() =>
-							Effect.fail(
-								new FetcherError(
-									`Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
-									url,
-									response.status,
-									undefined,
-									attempt,
-								),
-							),
-						),
 					);
+
+					// Validate the response data using Effect Schema if provided
+					return yield* validateResponse(rawData, attempt);
 				}),
 			);
-
-			// Validate the response data using Effect Schema if provided
-			const validatedData = yield* validateResponse(rawData, attempt);
-
-			return validatedData;
 		});
 
 		// Run the request with retry and error handling
