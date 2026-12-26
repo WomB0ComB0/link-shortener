@@ -98,6 +98,17 @@ function probeSingleHop(
 		const parsed = new URL(targetUrl);
 		const isHttps = parsed.protocol === "https:";
 		const client = isHttps ? https : http;
+		let settled = false;
+		const finish = (value: { statusCode: number; location: string | null }) => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+		const fail = (err: unknown) => {
+			if (settled) return;
+			settled = true;
+			reject(err);
+		};
 
 		const req = client.request(
 			{
@@ -105,6 +116,7 @@ function probeSingleHop(
 				port: parsed.port ? Number(parsed.port) : isHttps ? 443 : 80,
 				path: `${parsed.pathname}${parsed.search}`,
 				method: "HEAD",
+				agent: false,
 				timeout: timeoutMs,
 				rejectUnauthorized: true,
 				lookup: safeRedirectLookup as http.RequestOptions["lookup"],
@@ -120,19 +132,32 @@ function probeSingleHop(
 					? (rawLocation[0] ?? null)
 					: (rawLocation ?? null);
 
-				res.resume();
+				res.on?.("error", () => undefined);
+				if (typeof res.destroy === "function") {
+					res.destroy();
+				} else {
+					res.resume?.();
+				}
 				req.destroy();
-				resolve({ statusCode, location });
+				finish({ statusCode, location });
 			},
 		);
 
+		req.once("upgrade", (res, socket) => {
+			res.on?.("error", () => undefined);
+			res.destroy?.();
+			socket.destroy();
+			req.destroy();
+			fail(new Error("Unexpected protocol upgrade"));
+		});
+
 		req.on("error", (err) => {
-			reject(err);
+			fail(err);
 		});
 
 		req.on("timeout", () => {
 			req.destroy();
-			reject(new Error("Redirect probe timed out"));
+			fail(new Error("Redirect probe timed out"));
 		});
 
 		req.end();

@@ -112,15 +112,36 @@ export async function requestPinned({
 	};
 
 	return new Promise((resolve, reject) => {
+		let settled = false;
+		const finish = (headers: ProbeHeaders) => {
+			if (settled) return;
+			settled = true;
+			resolve(headers);
+		};
+		const fail = (err: unknown) => {
+			if (settled) return;
+			settled = true;
+			reject(err);
+		};
+
 		const req = (secure ? httpsRequest : httpRequest)(options, (res) => {
 			const headers = headersOf(res);
+			res.on?.("error", () => undefined);
 			res.destroy();
 			req.destroy();
-			resolve(headers);
+			finish(headers);
+		});
+
+		req.once("upgrade", (res, socket) => {
+			res.on?.("error", () => undefined);
+			res.destroy();
+			socket.destroy();
+			req.destroy();
+			fail(new Error("Unexpected protocol upgrade"));
 		});
 
 		req.on("error", (err) => {
-			reject(err);
+			fail(err);
 		});
 
 		req.end();

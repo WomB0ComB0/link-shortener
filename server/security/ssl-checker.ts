@@ -156,6 +156,25 @@ export async function checkSsl(
 			protocol?: string | null;
 			cipher?: { name?: string } | null;
 		}>((resolve, reject) => {
+			let settled = false;
+			const finish = (value: {
+				valid: boolean;
+				certError?: string;
+				cert?: any;
+				authorized?: boolean;
+				protocol?: string | null;
+				cipher?: { name?: string } | null;
+			}) => {
+				if (settled) return;
+				settled = true;
+				resolve(value);
+			};
+			const fail = (err: unknown) => {
+				if (settled) return;
+				settled = true;
+				reject(err);
+			};
+
 			const req = https.request(options, (res) => {
 				const socket = res.socket as TLSSocket;
 				const cert = socket.getPeerCertificate();
@@ -163,11 +182,17 @@ export async function checkSsl(
 				const cipher = socket.getCipher();
 				const authorized = socket.authorized;
 
-				// Consume & close immediately to avoid leaking sockets
-				res.resume();
+				// Attach no-op error listener and close immediately to avoid leaking sockets
+				// or crashing on peer RST during teardown.
+				res.on?.("error", () => undefined);
+				if (typeof res.destroy === "function") {
+					res.destroy();
+				} else {
+					res.resume?.();
+				}
 				req.destroy();
 
-				resolve({
+				finish({
 					valid: Boolean(authorized),
 					cert,
 					authorized,
@@ -176,18 +201,26 @@ export async function checkSsl(
 				});
 			});
 
+			req.once("upgrade", (res, socket) => {
+				res.on?.("error", () => undefined);
+				res.destroy?.();
+				socket.destroy();
+				req.destroy();
+				fail(new Error("Unexpected protocol upgrade"));
+			});
+
 			req.on("error", (error: any) => {
 				const knownMessage = error?.code ? CERT_ERROR_MESSAGES[error.code] : undefined;
 				if (knownMessage) {
-					resolve({ valid: false, certError: knownMessage });
+					finish({ valid: false, certError: knownMessage });
 				} else {
-					reject(error);
+					fail(error);
 				}
 			});
 
 			req.on("timeout", () => {
 				req.destroy();
-				reject(new Error("SSL check timed out"));
+				fail(new Error("SSL check timed out"));
 			});
 
 			req.end();

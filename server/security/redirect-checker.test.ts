@@ -94,4 +94,50 @@ describe("redirect chain security checker", () => {
 		expect(result.isValid).toBe(false);
 		expect(result.errors[0]).toMatch(/exceeds maximum allowed hops/);
 	});
+
+	it("destroys upgraded socket on unsolicited 101 upgrade without hanging", async () => {
+		const socketDestroy = vi.fn();
+		const resDestroy = vi.fn();
+		const reqDestroy = vi.fn();
+
+		httpsRequest.mockImplementationOnce(() => {
+			const req = new EventEmitter() as any;
+			req.destroy = reqDestroy;
+			req.end = vi.fn(() => {
+				const res = new EventEmitter() as any;
+				res.destroy = resDestroy;
+				req.emit("upgrade", res, { destroy: socketDestroy });
+			});
+			return req;
+		});
+
+		const result = await checkRedirects("https://example.com/upgrade");
+
+		expect(socketDestroy).toHaveBeenCalledTimes(1);
+		expect(resDestroy).toHaveBeenCalledTimes(1);
+		expect(reqDestroy).toHaveBeenCalledTimes(1);
+		expect(result.warnings[0]).toMatch(/Unexpected protocol upgrade/);
+	});
+
+	it("handles IncomingMessage error during teardown without throwing", async () => {
+		httpsRequest.mockImplementationOnce((_opts: unknown, cb: (res: any) => void) => {
+			const req = new EventEmitter() as any;
+			req.destroy = vi.fn();
+			req.end = vi.fn(() => {
+				const res = new EventEmitter() as any;
+				res.statusCode = 200;
+				res.headers = {};
+				res.destroy = vi.fn(() => {
+					res.emit("error", new Error("ECONNRESET"));
+				});
+				cb(res);
+			});
+			return req;
+		});
+
+		const result = await checkRedirects("https://example.com/rst");
+
+		expect(result.isValid).toBe(true);
+		expect(result.hopCount).toBe(0);
+	});
 });
