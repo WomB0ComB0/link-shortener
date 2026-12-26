@@ -204,7 +204,7 @@
 
 <script lang="ts" setup>
 import { ref, watch } from "vue";
-import { useFetcher } from "../composables";
+import { useFetcher, useLinkAnalytics } from "../composables";
 
 const props = defineProps<{
 	link: {
@@ -218,49 +218,42 @@ const emit = defineEmits<(e: "update:modelValue", value: boolean) => void>();
 
 const { get: fetchGet } = useFetcher();
 const isOpen = ref(props.modelValue);
-const loading = ref(false);
-const error = ref("");
-const analytics = ref<any>(null);
+const { loading, error, analytics, load, reset } = useLinkAnalytics<any>(
+	(shortLinkId) =>
+		fetchGet(
+			"/api/links/analytics",
+			{
+				retries: 2,
+				timeout: 10000,
+			},
+			{ shortLinkId },
+		),
+);
 const numberFormatter = new Intl.NumberFormat("en-US");
 
 watch(
-	() => props.modelValue,
-	(newValue) => {
-		isOpen.value = newValue;
-		if (newValue) {
-			fetchAnalytics();
+	[() => props.modelValue, () => props.link.id] as const,
+	([open, linkId]) => {
+		isOpen.value = open;
+		if (open) {
+			void load(linkId);
+		} else {
+			reset();
 		}
 	},
 	{ immediate: true },
 );
 
 watch(isOpen, (newValue) => {
+	if (!newValue) {
+		reset();
+	}
 	emit("update:modelValue", newValue);
 });
 
 async function fetchAnalytics() {
-	loading.value = true;
-	error.value = "";
-	analytics.value = null;
-
-	try {
-		const data = await fetchGet(
-			"/api/links/analytics",
-			{
-				retries: 2,
-				timeout: 10000,
-			},
-			{
-				shortLinkId: props.link.id,
-			},
-		);
-
-		analytics.value = data;
-	} catch (err: any) {
-		error.value = err.message || "Failed to fetch analytics";
-	} finally {
-		loading.value = false;
-	}
+	if (!isOpen.value) return;
+	await load(props.link.id);
 }
 
 function formatNumber(value: number): string {

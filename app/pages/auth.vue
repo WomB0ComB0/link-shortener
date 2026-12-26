@@ -274,9 +274,10 @@ function toggleMode() {
 	error.value = "";
 }
 
-const REQUEST_OPTIONS = { retries: 1, timeout: 10000 } as const;
+const REQUEST_OPTIONS = { retries: 0, timeout: 10000 } as const;
 
 async function handleSubmit() {
+	if (loading.value) return;
 	loading.value = true;
 	error.value = "";
 	const registering = !isLogin.value;

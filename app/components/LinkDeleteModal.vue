@@ -170,7 +170,7 @@ async function confirmDelete() {
 		await fetchDelete<{ deleted: boolean; id: string; shortUrl: string }>(
 			"/api/links/delete",
 			{
-				retries: 1,
+				retries: 0,
 				timeout: 10000,
 			},
 			{ id: props.link.id },
@@ -184,6 +184,12 @@ async function confirmDelete() {
 		});
 		isOpen.value = false;
 	} catch (err: any) {
+		if (err instanceof FetcherError && err.status === 404) {
+			// Already deleted (e.g. another tab): converge dashboard state cleanly.
+			emit("deleted", props.link.id);
+			isOpen.value = false;
+			return;
+		}
 		if (err instanceof FetcherError) {
 			const data = err.responseData as Record<string, unknown> | undefined;
 			error.value =
