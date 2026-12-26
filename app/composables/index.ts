@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+export * from "./use-api-keys";
 export * from "./use-auth";
 export * from "./use-command-palette";
 export * from "./use-copy-to-clipboard";

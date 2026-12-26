@@ -112,7 +112,7 @@ export default defineEventHandler(async (event) => {
 					"x-hasura-admin-secret": config.hasuraGraphqlAdminSecret,
 				},
 				schema: ApiKeyResponseSchema,
-				retries: 1,
+				retries: 0,
 				timeout: 5000,
 			},
 		);

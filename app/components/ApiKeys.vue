@@ -141,10 +141,11 @@
 						v-if="key.is_active"
 						type="button"
 						class="console-btn console-btn-danger shrink-0 sm:w-auto"
+						:disabled="revokingIds.has(key.id)"
 						@click="revokeKey(key.id, key.name)"
 					>
 						<UIcon name="i-heroicons-trash" class="size-4" aria-hidden="true" />
-						<span>Revoke</span>
+						<span>{{ revokingIds.has(key.id) ? "Revoking..." : "Revoke" }}</span>
 					</button>
 				</div>
 			</article>
@@ -324,61 +325,69 @@
 
 <script lang="ts" setup>
 import { onMounted, ref } from "vue";
-import { useFetcher } from "../composables";
-
-interface ApiKey {
-	id: string;
-	name: string;
-	key: string;
-	fullKey?: string;
-	created_at: string;
-	is_active: boolean;
-	expires_at: string | null;
-	last_used_at: string | null;
-}
+import {
+	type ApiKeyItem,
+	type CreatedApiKeyPayload,
+	useApiKeys,
+	useFetcher,
+} from "../composables";
 
 const { get: fetchGet, post: fetchPost } = useFetcher();
 const toast = useToast();
 
-const apiKeys = ref<ApiKey[]>([]);
-const loading = ref(true);
-const loadError = ref("");
+const {
+	apiKeys,
+	loading,
+	loadError,
+	creating,
+	revokingIds,
+	fetchApiKeys: loadApiKeys,
+	createApiKey: submitCreateApiKey,
+	revokeKey: submitRevokeKey,
+} = useApiKeys({
+	list: () =>
+		fetchGet<{ success: boolean; apiKeys: ApiKeyItem[] }>("/api/keys/list", {
+			retries: 2,
+			timeout: 10000,
+		}),
+	create: (name) =>
+		fetchPost<{ success: boolean; apiKey?: CreatedApiKeyPayload }>(
+			"/api/keys/create",
+			{ name },
+			{
+				retries: 0,
+				timeout: 10000,
+			},
+		),
+	revoke: (keyId) =>
+		fetchPost<{ success: boolean }>(
+			"/api/keys/revoke",
+			{ keyId },
+			{
+				retries: 0,
+				timeout: 10000,
+			},
+		),
+});
+
 const showCreateModal = ref(false);
 const showNewKeyModal = ref(false);
 const newKeyName = ref("");
 const newApiKey = ref("");
-const creating = ref(false);
 
 onMounted(() => {
 	fetchApiKeys();
 });
 
 async function fetchApiKeys() {
-	loading.value = true;
-	loadError.value = "";
-	try {
-		const response = await fetchGet<{ success: boolean; apiKeys: ApiKey[] }>(
-			"/api/keys/list",
-			{
-				retries: 2,
-				timeout: 10000,
-			},
-		);
-
-		if (response.success) {
-			apiKeys.value = response.apiKeys;
-		}
-	} catch (err: any) {
-		console.error("Failed to fetch API keys:", err);
-		loadError.value =
-			err?.message || "Failed to load API keys. Please try again.";
+	const result = await loadApiKeys();
+	if (!result.ok) {
+		console.error("Failed to fetch API keys:", result.error);
 		toast.add({
 			title: "Error",
 			description: "Failed to load API keys",
 			color: "error",
 		});
-	} finally {
-		loading.value = false;
 	}
 }
 
@@ -388,53 +397,34 @@ function openCreateModal() {
 }
 
 async function createApiKey() {
-	if (!newKeyName.value.trim()) return;
-
-	creating.value = true;
-	try {
-		const response = await fetchPost<{
-			success: boolean;
-			apiKey: ApiKey & { keyPrefix?: string };
-		}>(
-			"/api/keys/create",
-			{ name: newKeyName.value.trim() },
-			{
-				retries: 1,
-				timeout: 10000,
-			},
-		);
-
-		if (response.success && response.apiKey) {
-			newApiKey.value = response.apiKey.key;
-			showCreateModal.value = false;
-			showNewKeyModal.value = true;
-
-			const keyWithFullKey: ApiKey = {
-				...response.apiKey,
-				key: response.apiKey.keyPrefix || response.apiKey.key,
-				fullKey: response.apiKey.key,
-			};
-			apiKeys.value.unshift(keyWithFullKey);
-
-			toast.add({
-				title: "Success",
-				description: "API key created successfully",
-				color: "success",
-			});
-		}
-	} catch (err: any) {
-		console.error("Failed to create API key:", err);
+	const result = await submitCreateApiKey(newKeyName.value);
+	if (result.ok) {
+		newApiKey.value = result.plaintext;
+		showCreateModal.value = false;
+		showNewKeyModal.value = true;
 		toast.add({
-			title: "Error",
-			description: err.message || "Failed to create API key",
-			color: "error",
+			title: "Success",
+			description: "API key created successfully",
+			color: "success",
 		});
-	} finally {
-		creating.value = false;
+		return;
 	}
+	if (result.ignored) return;
+
+	console.error("Failed to create API key:", result.error);
+	const message =
+		result.error instanceof Error && result.error.message
+			? result.error.message
+			: "Failed to create API key";
+	toast.add({
+		title: "Error",
+		description: message,
+		color: "error",
+	});
 }
 
 async function revokeKey(keyId: string, keyName: string) {
+	if (revokingIds.value.has(keyId)) return;
 	if (
 		!confirm(
 			`Are you sure you want to revoke "${keyName}"? This action cannot be undone.`,
@@ -443,36 +433,27 @@ async function revokeKey(keyId: string, keyName: string) {
 		return;
 	}
 
-	try {
-		const response = await fetchPost<{ success: boolean }>(
-			"/api/keys/revoke",
-			{ keyId },
-			{
-				retries: 1,
-				timeout: 10000,
-			},
-		);
-
-		if (response.success) {
-			const keyIndex = apiKeys.value.findIndex((k) => k.id === keyId);
-			if (keyIndex !== -1 && apiKeys.value[keyIndex]) {
-				apiKeys.value[keyIndex].is_active = false;
-			}
-
-			toast.add({
-				title: "Success",
-				description: "API key revoked successfully",
-				color: "success",
-			});
-		}
-	} catch (err: any) {
-		console.error("Failed to revoke API key:", err);
+	const result = await submitRevokeKey(keyId);
+	if (result.ok) {
 		toast.add({
-			title: "Error",
-			description: err.message || "Failed to revoke API key",
-			color: "error",
+			title: "Success",
+			description: "API key revoked successfully",
+			color: "success",
 		});
+		return;
 	}
+	if (result.ignored) return;
+
+	console.error("Failed to revoke API key:", result.error);
+	const message =
+		result.error instanceof Error && result.error.message
+			? result.error.message
+			: "Failed to revoke API key";
+	toast.add({
+		title: "Error",
+		description: message,
+		color: "error",
+	});
 }
 
 function closeNewKeyModal() {
