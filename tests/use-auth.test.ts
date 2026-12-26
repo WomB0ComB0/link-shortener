@@ -105,4 +105,61 @@ describe("useAuth (concurrent refreshUser / logout / setSession safety)", () => 
 		});
 		expect(auth.isAuthenticated.value).toBe(true);
 	});
+
+	it("keeps logout guard active across overlapping logout() calls so refreshUser cannot resurrect a logged-out session (TLA-ts regression)", async () => {
+		const logout1 = deferred<{ success: boolean }>();
+		const logout2 = deferred<{ success: boolean }>();
+		fetchPostMock
+			.mockReturnValueOnce(logout1.promise)
+			.mockReturnValueOnce(logout2.promise);
+
+		const auth = useAuth();
+		auth.setSession({ id: "u1", email: "user@example.com" });
+
+		// 1. Two overlapping logout() calls start
+		const p1 = auth.logout();
+		const p2 = auth.logout();
+
+		// 2. First logout finishes while second is still clearing the server cookie
+		logout1.resolve({ success: true });
+		await p1;
+
+		// 3. refreshUser() while second logout is still in flight MUST NOT call /api/auth/me
+		const refreshed = await auth.refreshUser();
+		expect(refreshed).toBeNull();
+		expect(fetchGetMock).not.toHaveBeenCalled();
+		expect(auth.currentUser.value).toBeNull();
+
+		logout2.resolve({ success: true });
+		await p2;
+	});
+
+	it("does not block refreshUser() after setSession() when an older logout() is still in flight (TLA-ts regression)", async () => {
+		const logout1 = deferred<{ success: boolean }>();
+		fetchPostMock.mockReturnValueOnce(logout1.promise);
+		fetchGetMock.mockResolvedValueOnce({
+			id: "u2",
+			email: "user2@example.com",
+		});
+
+		const auth = useAuth();
+		auth.setSession({ id: "u1", email: "user1@example.com" });
+
+		// 1. User logs out, then immediately signs in as u2 while logout1 is still in flight
+		const p1 = auth.logout();
+		auth.setSession({ id: "u2", email: "user2@example.com" });
+
+		// 2. refreshUser() MUST NOT be blocked by the stale logout1
+		const user = await auth.refreshUser();
+		expect(fetchGetMock).toHaveBeenCalledTimes(1);
+		expect(user).toEqual({ id: "u2", email: "user2@example.com" });
+
+		// 3. Stale logout1 settles — u2 stays signed in
+		logout1.resolve({ success: true });
+		await p1;
+		expect(auth.currentUser.value).toEqual({
+			id: "u2",
+			email: "user2@example.com",
+		});
+	});
 });

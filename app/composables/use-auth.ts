@@ -39,13 +39,19 @@ export function useAuth() {
 	// Monotonic generation counter to discard stale `/api/auth/me` responses that
 	// finish after a newer `setSession`, `logout`, or `refreshUser` call.
 	const authEpoch = useState<number>("auth_epoch", () => 0);
-	const loggingOut = useState<boolean>("auth_logging_out", () => false);
+	// Epoch of the active `logout()` request (0 when no current logout is in flight).
+	// Using an epoch instead of a bare boolean ensures overlapping logouts cannot clear
+	// each other's guard early and a newer `setSession()` is never blocked by a stale logout.
+	const logoutInFlightEpoch = useState<number>("auth_logout_epoch", () => 0);
 	const { get: fetchGet, post: fetchPost, FetcherError } = useFetcher();
 
 	const isAuthenticated = computed(() => Boolean(currentUser.value));
+	const isLoggingOut = () =>
+		logoutInFlightEpoch.value !== 0 &&
+		logoutInFlightEpoch.value === authEpoch.value;
 
 	async function refreshUser(): Promise<AuthUser | null> {
-		if (!isClientRuntime() || loggingOut.value) return currentUser.value;
+		if (!isClientRuntime() || isLoggingOut()) return currentUser.value;
 		const epoch = ++authEpoch.value;
 
 		try {
@@ -53,7 +59,7 @@ export function useAuth() {
 				retries: 0,
 				timeout: 5000,
 			});
-			if (authEpoch.value !== epoch || loggingOut.value) {
+			if (authEpoch.value !== epoch || isLoggingOut()) {
 				return currentUser.value;
 			}
 			currentUser.value = user;
@@ -61,7 +67,7 @@ export function useAuth() {
 			sessionError.value = false;
 			return user;
 		} catch (err) {
-			if (authEpoch.value !== epoch || loggingOut.value) {
+			if (authEpoch.value !== epoch || isLoggingOut()) {
 				return currentUser.value;
 			}
 			if (err instanceof FetcherError && err.status === 401) {
@@ -88,6 +94,7 @@ export function useAuth() {
 
 	function setSession(user: AuthUser | null): void {
 		authEpoch.value += 1;
+		logoutInFlightEpoch.value = 0;
 		currentUser.value = user;
 		sessionChecked.value = true;
 		sessionError.value = false;
@@ -97,8 +104,8 @@ export function useAuth() {
 	}
 
 	async function logout(): Promise<void> {
-		authEpoch.value += 1;
-		loggingOut.value = true;
+		const epoch = ++authEpoch.value;
+		logoutInFlightEpoch.value = epoch;
 		currentUser.value = null;
 		sessionChecked.value = true;
 		sessionError.value = false;
@@ -109,10 +116,12 @@ export function useAuth() {
 			} catch {
 				// Best-effort cookie clear
 			} finally {
-				loggingOut.value = false;
+				if (logoutInFlightEpoch.value === epoch) {
+					logoutInFlightEpoch.value = 0;
+				}
 			}
-		} else {
-			loggingOut.value = false;
+		} else if (logoutInFlightEpoch.value === epoch) {
+			logoutInFlightEpoch.value = 0;
 		}
 	}
 

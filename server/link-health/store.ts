@@ -62,11 +62,12 @@ export function createRedisLinkHealthStore(redis: Redis): LinkHealthStore {
 				: null;
 		},
 		write: async (scope, records, lease) => {
-			await redis.eval(
+			const res = await redis.eval(
 				SAVE_IF_OWNER,
 				[`${PREFIX}:lease`, `${PREFIX}:${scope}`],
 				[lease, JSON.stringify(records), RECORD_TTL_SECONDS],
 			);
+			return Number(res) === 1;
 		},
 	};
 }

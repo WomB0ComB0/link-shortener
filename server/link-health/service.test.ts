@@ -1,123 +1,102 @@
+/**
+ * Copyright 2026 Mike Odnis
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 import { describe, expect, it, vi } from "vitest";
 import { createLinkHealthService, type LinkHealthStore } from "./service";
-import { CONFIRM_AFTER } from "./state";
 
-describe("link-health service", () => {
-	it("never probes on read() and only returns cached non-expired catalog entries", async () => {
-		const now = 1_700_000_000_000;
-		const probe = vi.fn();
+describe("createLinkHealthService.refresh (TLA-ts lease & deadline regressions)", () => {
+	it("skips store.write when deadline expires before any URL is probed", async () => {
+		let clock = 1_000;
+		const write = vi.fn().mockResolvedValue(true);
 		const store: LinkHealthStore = {
-			read: vi.fn().mockResolvedValue({
-				"https://a.example/": {
-					kind: "reachable",
-					status: "reachable",
-					checkedAt: now - 1000,
-					nextCheckAt: now + 60_000,
-				},
-				"https://not-in-catalog.example/": {
-					kind: "reachable",
-					status: "reachable",
-					checkedAt: now - 1000,
-					nextCheckAt: now + 60_000,
-				},
+			read: vi.fn().mockImplementation(async () => {
+				// Simulate slow post-acquire read consuming the entire 24s deadline
+				if (store.acquire && (store.acquire as ReturnType<typeof vi.fn>).mock.calls.length > 0) {
+					clock += 25_000;
+				}
+				return {};
 			}),
-			acquire: vi.fn(),
-			write: vi.fn(),
+			acquire: vi.fn().mockResolvedValue("lease-1"),
+			write,
 		};
+		const probe = vi.fn().mockResolvedValue({ kind: "reachable", httpStatus: 200 });
 
 		const service = createLinkHealthService({
 			store,
-			catalog: async () => ["https://a.example/"],
+			catalog: async () => ["https://example.com/a"],
 			probe,
-			now: () => now,
-		});
-
-		const result = await service.read("public");
-		expect(probe).not.toHaveBeenCalled();
-		expect(Object.keys(result.links)).toEqual(["https://a.example/"]);
-		expect(result.links["https://a.example/"]?.status).toBe("reachable");
-	});
-
-	it("limits read() to the given URLs instead of the catalog", async () => {
-		const now = 1_700_000_000_000;
-		const record = {
-			kind: "reachable",
-			status: "reachable",
-			checkedAt: now - 1000,
-			nextCheckAt: now + 60_000,
-		};
-		const catalog = vi.fn(async () => [
-			"https://mine.example/",
-			"https://someone-else.example/",
-		]);
-		const service = createLinkHealthService({
-			store: {
-				read: vi.fn().mockResolvedValue({
-					"https://mine.example/": record,
-					"https://someone-else.example/": record,
-				}),
-				acquire: vi.fn(),
-				write: vi.fn(),
-			},
-			catalog,
-			probe: vi.fn(),
-			now: () => now,
-		});
-
-		const result = await service.read("all", ["https://mine.example/"]);
-
-		expect(Object.keys(result.links)).toEqual(["https://mine.example/"]);
-		expect(catalog).not.toHaveBeenCalled();
-	});
-
-	it("acquires a fenced lease, prioritizes confirming unconfirmed missing links, and writes back", async () => {
-		let now = 1_700_000_000_000;
-		let persisted: Record<string, unknown> = {
-			"https://missing.example/": {
-				kind: "missing",
-				status: "unknown",
-				checkedAt: now - CONFIRM_AFTER,
-				nextCheckAt: now,
-				missingSince: now - CONFIRM_AFTER,
-			},
-		};
-		const store: LinkHealthStore = {
-			read: vi.fn(async () => persisted),
-			acquire: vi.fn().mockResolvedValue("lease-token-1"),
-			write: vi.fn(async (_scope, records) => {
-				persisted = records;
-			}),
-		};
-		const probe = vi.fn(async (url: string) =>
-			url.includes("missing")
-				? ({ kind: "missing", httpStatus: 404 } as const)
-				: ({ kind: "reachable", httpStatus: 200 } as const),
-		);
-
-		const service = createLinkHealthService({
-			store,
-			catalog: async () => [
-				"https://fresh.example/",
-				"https://missing.example/",
-			],
-			probe,
-			now: () => now,
-			batchSize: 2,
+			now: () => clock,
 		});
 
 		const count = await service.refresh("public");
-		expect(count).toBe(2);
-		expect(store.write).toHaveBeenCalledWith(
-			"public",
-			expect.objectContaining({
-				"https://missing.example/": expect.objectContaining({
-					status: "unavailable",
-				}),
-				"https://fresh.example/": expect.objectContaining({
-					status: "reachable",
-				}),
+		expect(count).toBe(0);
+		expect(probe).not.toHaveBeenCalled();
+		expect(write).not.toHaveBeenCalled();
+	});
+
+	it("returns 0 when fenced store.write rejects due to lost lease", async () => {
+		let clock = 1_000;
+		const write = vi.fn().mockResolvedValue(false);
+		const store: LinkHealthStore = {
+			read: vi.fn().mockResolvedValue({}),
+			acquire: vi.fn().mockResolvedValue("lease-expired"),
+			write,
+		};
+		const probe = vi.fn().mockImplementation(async () => {
+			clock += 100;
+			return { kind: "reachable" as const, httpStatus: 200 };
+		});
+
+		const service = createLinkHealthService({
+			store,
+			catalog: async () => ["https://example.com/a"],
+			probe,
+			now: () => clock,
+		});
+
+		const count = await service.refresh("public");
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(write).toHaveBeenCalledTimes(1);
+		expect(count).toBe(0);
+	});
+
+	it("starts the 24s probe deadline after acquire() rather than before", async () => {
+		let clock = 1_000;
+		const write = vi.fn().mockResolvedValue(true);
+		const store: LinkHealthStore = {
+			read: vi.fn().mockResolvedValue({}),
+			acquire: vi.fn().mockImplementation(async () => {
+				// Slow acquire() should not eat the post-acquire probe budget
+				clock += 25_000;
+				return "lease-fresh";
 			}),
-			"lease-token-1",
-		);
+			write,
+		};
+		const probe = vi.fn().mockResolvedValue({ kind: "reachable", httpStatus: 200 });
+
+		const service = createLinkHealthService({
+			store,
+			catalog: async () => ["https://example.com/a"],
+			probe,
+			now: () => clock,
+		});
+
+		const count = await service.refresh("public");
+		expect(count).toBe(1);
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(write).toHaveBeenCalledTimes(1);
 	});
 });

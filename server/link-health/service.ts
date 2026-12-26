@@ -25,12 +25,12 @@ export interface LinkHealthStore {
 	read(scope: LinkHealthScope): Promise<unknown>;
 	/** Global 30s distributed lease; retained as cooldown after batch finishes. */
 	acquire(): Promise<string | null>;
-	/** Fenced save: writes only while `lease` still owns the lock. */
+	/** Fenced save: writes only while `lease` still owns the lock. Returns false if fenced out. */
 	write(
 		scope: LinkHealthScope,
 		records: Record<string, LinkRecord>,
 		lease: string,
-	): Promise<void>;
+	): Promise<boolean | void>;
 }
 
 export interface LinkHealthDependencies {
@@ -110,9 +110,11 @@ export function createLinkHealthService({
 					!records[url] || records[url].nextCheckAt <= now();
 				if (!urls.some(due)) return 0;
 
-				const deadline = now() + 24_000;
 				const lease = await store.acquire();
 				if (!lease) return 0;
+
+				// Start the probe budget once the lease is actually held.
+				const deadline = now() + 24_000;
 
 				// Re-read after acquiring lease in case another worker saved fresh data
 				records = recordsFor(await store.read(scope), urls);
@@ -152,8 +154,9 @@ export function createLinkHealthService({
 					);
 				}
 
-				await store.write(scope, records, lease);
-				return probed;
+				if (probed === 0) return 0;
+				const saved = await store.write(scope, records, lease);
+				return saved === false ? 0 : probed;
 			} catch (error) {
 				report(error);
 				return 0;
