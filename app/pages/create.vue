@@ -617,6 +617,7 @@ const showSessionRetry = computed(
 const retryingSession = ref(false);
 
 async function retrySessionCheck(): Promise<void> {
+	if (retryingSession.value) return;
 	retryingSession.value = true;
 	try {
 		await refreshUser();
@@ -778,7 +779,10 @@ onMounted(() => {
 	fetchRecentLinks();
 });
 
+let recentFetchSeq = 0;
+
 async function fetchRecentLinks() {
+	const seq = ++recentFetchSeq;
 	loadingRecent.value = true;
 	recentError.value = "";
 	try {
@@ -790,13 +794,17 @@ async function fetchRecentLinks() {
 			},
 			{ limit: 6 },
 		);
+		if (seq !== recentFetchSeq) return;
 		recentLinks.value = Array.isArray(links) ? links : [];
 	} catch (err: any) {
+		if (seq !== recentFetchSeq) return;
 		console.error("Failed to fetch recent links:", err);
 		recentError.value =
 			err?.message || "Failed to load recent links. Please try again.";
 	} finally {
-		loadingRecent.value = false;
+		if (seq === recentFetchSeq) {
+			loadingRecent.value = false;
+		}
 	}
 }
 
@@ -827,7 +835,7 @@ async function createLink() {
 				...(isPublic.value ? { isPublic: true } : {}),
 			},
 			{
-				retries: 2,
+				retries: 0,
 				timeout: 15000,
 				onError: (err) => {
 					if (err instanceof FetcherError) {
