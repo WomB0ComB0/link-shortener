@@ -49,7 +49,7 @@
 					<button
 						v-if="manageable"
 						type="button"
-						:disabled="toggling"
+						:disabled="isMutating"
 						class="inline-flex h-7 cursor-pointer items-center justify-center rounded-md px-2 tile-meta text-muted-foreground transition-colors duration-(--motion-fast) ease-standard hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
 						:aria-label="isLinkActive ? 'Pause link' : 'Activate link'"
 						:title="isLinkActive ? 'Pause redirect' : 'Resume redirect'"
@@ -71,7 +71,8 @@
 					<button
 						v-if="manageable"
 						type="button"
-						class="inline-flex h-7 cursor-pointer items-center justify-center rounded-md px-2 tile-meta text-muted-foreground transition-colors duration-(--motion-fast) ease-standard hover:bg-surface-2 hover:text-foreground"
+						:disabled="isMutating"
+						class="inline-flex h-7 cursor-pointer items-center justify-center rounded-md px-2 tile-meta text-muted-foreground transition-colors duration-(--motion-fast) ease-standard hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
 						aria-label="Edit link"
 						title="Edit link"
 						@click="emit('edit', link)"
@@ -81,7 +82,8 @@
 					<button
 						v-if="manageable"
 						type="button"
-						class="inline-flex h-7 cursor-pointer items-center justify-center rounded-md px-2 tile-meta text-muted-foreground transition-colors duration-(--motion-fast) ease-standard hover:bg-down-tint hover:text-down"
+						:disabled="isMutating"
+						class="inline-flex h-7 cursor-pointer items-center justify-center rounded-md px-2 tile-meta text-muted-foreground transition-colors duration-(--motion-fast) ease-standard hover:bg-down-tint hover:text-down disabled:cursor-not-allowed disabled:opacity-50"
 						aria-label="Delete link"
 						title="Delete link"
 						@click="emit('delete', link)"
@@ -180,8 +182,8 @@
 						type="button"
 						role="switch"
 						:aria-checked="link.isPublic === true"
-						:aria-busy="visibilityBusy || undefined"
-						:disabled="visibilityBusy"
+						:aria-busy="isMutating || undefined"
+						:disabled="isMutating"
 						:title="
 							link.isPublic
 								? 'Listed on the public feed: anyone can open the full destination. Switch off to make it private.'
@@ -236,6 +238,8 @@ const props = defineProps<{
 	canChangeVisibility?: boolean;
 	/** A visibility change for this link is being saved. */
 	visibilityBusy?: boolean;
+	/** Any mutation (edit, delete, toggle, or visibility) is in flight for this link. */
+	busy?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -251,6 +255,9 @@ const copied = ref(false);
 const { copyToClipboard } = useCopyToClipboard();
 const numberFormatter = new Intl.NumberFormat("en-US");
 
+const isMutating = computed(() =>
+	Boolean(props.busy || props.toggling || props.visibilityBusy),
+);
 const isLinkActive = computed(() => props.link.isActive !== false);
 const isExpired = computed(() => {
 	if (!props.link.expiresAt) return false;

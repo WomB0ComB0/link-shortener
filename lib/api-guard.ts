@@ -694,12 +694,13 @@ export function createApiGuard({
 		try {
 			const outcome = await Promise.race([lookup, deadline]);
 			if (outcome === TIMED_OUT) {
-				const circuitOpened = trip(new GuardTimeoutError(budgetMs), startedAt);
+				const fallbackAt = now();
+				const circuitOpened = trip(new GuardTimeoutError(budgetMs), fallbackAt);
 				const fallbackVerdict = evaluateLocalFallback(
 					policy,
 					ip,
 					request.identityKey,
-					startedAt,
+					fallbackAt,
 				);
 				emitEvent({
 					policy: policy.limiter,
@@ -713,8 +714,9 @@ export function createApiGuard({
 			}
 
 			let circuitOpened = false;
+			const completedAt = now();
 			if (outcome.failed) {
-				circuitOpened = trip(outcome.error, startedAt);
+				circuitOpened = trip(outcome.error, completedAt);
 			} else {
 				consecutiveFailures = 0;
 			}
@@ -729,7 +731,7 @@ export function createApiGuard({
 					policy,
 					ip,
 					request.identityKey,
-					startedAt,
+					completedAt,
 				);
 				emitEvent({
 					policy: policy.limiter,
@@ -751,12 +753,13 @@ export function createApiGuard({
 			});
 			return outcome.verdict;
 		} catch (error) {
-			const circuitOpened = trip(error, startedAt);
+			const fallbackAt = now();
+			const circuitOpened = trip(error, fallbackAt);
 			const fallbackVerdict = evaluateLocalFallback(
 				policy,
 				ip,
 				request.identityKey,
-				startedAt,
+				fallbackAt,
 			);
 			emitEvent({
 				policy: policy.limiter,
@@ -807,13 +810,13 @@ export function createApiGuard({
 				return {
 					ok: false,
 					storeTimeout: true,
-					circuitOpened: trip(new GuardTimeoutError(budgetMs), at),
+					circuitOpened: trip(new GuardTimeoutError(budgetMs), now()),
 				};
 			}
 			consecutiveFailures = 0;
 			return { ok: true, value: outcome as T };
 		} catch (error) {
-			return { ok: false, storeError: true, circuitOpened: trip(error, at) };
+			return { ok: false, storeError: true, circuitOpened: trip(error, now()) };
 		} finally {
 			clearTimeout(timer);
 		}
@@ -851,18 +854,19 @@ export function createApiGuard({
 
 			const localResult = (): RateLimitResult | null => {
 				if (!enableLocalFallback) return null;
+				const fallbackAt = now();
 				return mode === "consume"
 					? localLimiter.consume(
 							localKey,
 							cfg.localFallbackLimit,
 							windowMs,
-							startedAt,
+							fallbackAt,
 						)
 					: localLimiter.peek(
 							localKey,
 							cfg.localFallbackLimit,
 							windowMs,
-							startedAt,
+							fallbackAt,
 						);
 			};
 

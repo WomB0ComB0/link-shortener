@@ -107,4 +107,23 @@ describe("useLinkVisibility", () => {
 		expect(links.value[0]?.isPublic).toBe(false);
 		expect(links.value[1]?.totalClicks).toBe(9);
 	});
+
+	it("ignores visibility changes while another mutation owns the link via isBusy (TLA-ts regression)", async () => {
+		const links = ref(rows());
+		const externalBusy = new Set<string>(["a"]);
+		const save = vi.fn().mockResolvedValue({ isPublic: true });
+		const { setVisibility } = useLinkVisibility(links, save, {
+			isBusy: (id) => externalBusy.has(id),
+		});
+
+		await expect(setVisibility("a", true)).resolves.toEqual({ ok: true });
+		expect(save).not.toHaveBeenCalled();
+		expect(links.value[0]?.isPublic).toBe(false);
+
+		// Once the external mutation finishes, visibility changes proceed normally
+		externalBusy.delete("a");
+		await expect(setVisibility("a", true)).resolves.toEqual({ ok: true });
+		expect(save).toHaveBeenCalledTimes(1);
+		expect(links.value[0]?.isPublic).toBe(true);
+	});
 });

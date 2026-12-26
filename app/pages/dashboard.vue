@@ -153,10 +153,12 @@
 				:skeleton-count="6"
 				:can-change-visibility="true"
 				:visibility-busy-ids="visibilityBusyIds"
+				:mutating-ids="busyLinkIds"
 				@change-visibility="handleVisibilityChange"
 				@link-updated="handleLinkUpdated"
 				@link-deleted="handleLinkDeleted"
 				@toggle-active="handleToggleActive"
+				@modal-busy-change="modalBusyId = $event"
 			/>
 		</template>
 
@@ -264,6 +266,7 @@ const loadError = ref("");
 const searchQuery = ref("");
 const statusFilter = ref<StatusFilter>("all");
 const togglingId = ref<string | null>(null);
+const modalBusyId = ref<string | null>(null);
 
 const activeLinksCount = computed(
 	() => userLinks.value.filter((link) => link.isActive !== false).length,
@@ -273,13 +276,30 @@ const {
 	busyIds: visibilityBusyIds,
 	error: visibilityError,
 	setVisibility,
-} = useLinkVisibility(userLinks, (id, isPublic) =>
-	fetchPatch<{ isPublic?: boolean }>(
-		"/api/links/update",
-		{ id, isPublic },
-		{ retries: 0, timeout: 10000 },
-	),
+} = useLinkVisibility(
+	userLinks,
+	(id, isPublic) =>
+		fetchPatch<{ isPublic?: boolean }>(
+			"/api/links/update",
+			{ id, isPublic },
+			{ retries: 0, timeout: 10000 },
+		),
+	{
+		isBusy: (id) => togglingId.value === id || modalBusyId.value === id,
+	},
 );
+
+/** All link IDs that currently have a mutation in flight (serialized per link). */
+const busyLinkIds = computed<ReadonlySet<string>>(() => {
+	const next = new Set(visibilityBusyIds.value);
+	if (togglingId.value) next.add(togglingId.value);
+	if (modalBusyId.value) next.add(modalBusyId.value);
+	return next;
+});
+
+function isLinkBusy(id: string): boolean {
+	return busyLinkIds.value.has(id);
+}
 
 /** The link waiting for the owner to confirm listing it publicly. */
 const pendingPublicLink = ref<{
@@ -308,6 +328,7 @@ async function changeVisibility(id: string, isPublic: boolean) {
 
 // Listing asks first, since it shows the destination to anyone; unlisting does not
 function handleVisibilityChange(request: { id: string; isPublic: boolean }) {
+	if (isLinkBusy(request.id)) return;
 	if (!request.isPublic) {
 		void changeVisibility(request.id, false);
 		return;
@@ -321,7 +342,7 @@ function handleVisibilityChange(request: { id: string; isPublic: boolean }) {
 async function confirmListPublicly() {
 	const link = pendingPublicLink.value;
 	pendingPublicLink.value = null;
-	if (link) await changeVisibility(link.id, true);
+	if (link && !isLinkBusy(link.id)) await changeVisibility(link.id, true);
 }
 
 const totalClicks = computed(() =>
@@ -431,11 +452,14 @@ function handleLinkUpdated(updated: UpdatedLinkPayload) {
 }
 
 function handleLinkDeleted(id: string) {
+	if (pendingPublicLink.value?.id === id) {
+		pendingPublicLink.value = null;
+	}
 	userLinks.value = userLinks.value.filter((item) => item.id !== id);
 }
 
 async function handleToggleActive(link: EditableLink) {
-	if (togglingId.value) return;
+	if (togglingId.value || isLinkBusy(link.id)) return;
 	const nextActive = link.isActive === false;
 	togglingId.value = link.id;
 	try {

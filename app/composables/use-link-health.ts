@@ -54,6 +54,7 @@ export function normalizeHealthUrl(value: unknown): string | null {
 type LinkHealthScope = "public" | "all";
 
 const inFlight: Partial<Record<LinkHealthScope, Promise<void>>> = {};
+const scopeEpoch: Record<LinkHealthScope, number> = { public: 0, all: 0 };
 
 /**
  * Shared client link-health store (one fetch per scope per session across all
@@ -77,6 +78,7 @@ export function useLinkHealth() {
 		const pending = inFlight[scope];
 		if (pending && !force) return pending;
 
+		const myEpoch = ++scopeEpoch[scope];
 		const request = (async () => {
 			try {
 				const res = await fetchGet<{ links?: Record<string, LinkHealthEntry> }>(
@@ -84,6 +86,7 @@ export function useLinkHealth() {
 					{ retries: 0, timeout: 5000 },
 					{ scope },
 				);
+				if (scopeEpoch[scope] !== myEpoch) return;
 				if (res && typeof res.links === "object" && res.links !== null) {
 					entries.value = { ...entries.value, ...res.links };
 				}
@@ -91,7 +94,9 @@ export function useLinkHealth() {
 			} catch {
 				// Supplementary indicator only: never disrupt link rendering
 			} finally {
-				inFlight[scope] = undefined;
+				if (inFlight[scope] === request) {
+					inFlight[scope] = undefined;
+				}
 			}
 		})();
 		inFlight[scope] = request;

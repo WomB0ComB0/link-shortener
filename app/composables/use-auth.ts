@@ -25,28 +25,45 @@ export interface AuthUser {
 	createdAt?: string;
 }
 
+function isClientRuntime(): boolean {
+	return typeof import.meta.client === "boolean"
+		? import.meta.client
+		: typeof window !== "undefined";
+}
+
 export function useAuth() {
 	const currentUser = useState<AuthUser | null>("auth_user", () => null);
 	const sessionChecked = useState<boolean>("auth_checked", () => false);
 	// The last session lookup failed for a reason other than 401 (network, 5xx)
 	const sessionError = useState<boolean>("auth_check_failed", () => false);
+	// Monotonic generation counter to discard stale `/api/auth/me` responses that
+	// finish after a newer `setSession`, `logout`, or `refreshUser` call.
+	const authEpoch = useState<number>("auth_epoch", () => 0);
+	const loggingOut = useState<boolean>("auth_logging_out", () => false);
 	const { get: fetchGet, post: fetchPost, FetcherError } = useFetcher();
 
 	const isAuthenticated = computed(() => Boolean(currentUser.value));
 
 	async function refreshUser(): Promise<AuthUser | null> {
-		if (!import.meta.client) return currentUser.value;
+		if (!isClientRuntime() || loggingOut.value) return currentUser.value;
+		const epoch = ++authEpoch.value;
 
 		try {
 			const user = await fetchGet<AuthUser>("/api/auth/me", {
 				retries: 0,
 				timeout: 5000,
 			});
+			if (authEpoch.value !== epoch || loggingOut.value) {
+				return currentUser.value;
+			}
 			currentUser.value = user;
 			sessionChecked.value = true;
 			sessionError.value = false;
 			return user;
 		} catch (err) {
+			if (authEpoch.value !== epoch || loggingOut.value) {
+				return currentUser.value;
+			}
 			if (err instanceof FetcherError && err.status === 401) {
 				currentUser.value = null;
 				sessionChecked.value = true;
@@ -61,7 +78,7 @@ export function useAuth() {
 	}
 
 	async function syncFromStorage(): Promise<void> {
-		if (!import.meta.client) return;
+		if (!isClientRuntime()) return;
 		// Purge any legacy client-side token from older sessions
 		localStorage.removeItem("auth_token");
 		if (!currentUser.value && !sessionChecked.value) {
@@ -70,25 +87,32 @@ export function useAuth() {
 	}
 
 	function setSession(user: AuthUser | null): void {
+		authEpoch.value += 1;
 		currentUser.value = user;
 		sessionChecked.value = true;
 		sessionError.value = false;
-		if (import.meta.client) {
+		if (isClientRuntime()) {
 			localStorage.removeItem("auth_token");
 		}
 	}
 
 	async function logout(): Promise<void> {
+		authEpoch.value += 1;
+		loggingOut.value = true;
 		currentUser.value = null;
 		sessionChecked.value = true;
 		sessionError.value = false;
-		if (import.meta.client) {
+		if (isClientRuntime()) {
 			localStorage.removeItem("auth_token");
 			try {
 				await fetchPost("/api/auth/logout", {}, { retries: 0, timeout: 5000 });
 			} catch {
 				// Best-effort cookie clear
+			} finally {
+				loggingOut.value = false;
 			}
+		} else {
+			loggingOut.value = false;
 		}
 	}
 

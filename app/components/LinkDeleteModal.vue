@@ -129,6 +129,7 @@ const props = defineProps<{
 const emit = defineEmits<{
 	(e: "update:modelValue", value: boolean): void;
 	(e: "deleted", id: string): void;
+	(e: "busyChange", busy: boolean): void;
 }>();
 
 const { delete: fetchDelete, FetcherError } = useFetcher();
@@ -150,6 +151,11 @@ watch(
 );
 
 watch(isOpen, (value) => {
+	// Keep modal locked while a DELETE is in flight so another mutation cannot overlap
+	if (!value && deleting.value) {
+		isOpen.value = true;
+		return;
+	}
 	emit("update:modelValue", value);
 });
 
@@ -157,6 +163,7 @@ async function confirmDelete() {
 	if (deleting.value) return;
 
 	deleting.value = true;
+	emit("busyChange", true);
 	error.value = "";
 
 	try {
@@ -188,6 +195,7 @@ async function confirmDelete() {
 		}
 	} finally {
 		deleting.value = false;
+		emit("busyChange", false);
 	}
 }
 </script>

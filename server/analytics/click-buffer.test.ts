@@ -72,4 +72,57 @@ describe("ClickAnalyticsBuffer (non-blocking, privacy-preserving, batched)", () 
 		expect(metrics.analyticsFlushed).toBe(3);
 		buffer.clear();
 	});
+
+	it("preserves flush mutual exclusion when clear() is called mid-flush (TLA-ts regression)", async () => {
+		let activePersists = 0;
+		let maxConcurrentPersists = 0;
+		let releaseFirst!: () => void;
+
+		const persistBatch = vi.fn(async () => {
+			activePersists += 1;
+			maxConcurrentPersists = Math.max(maxConcurrentPersists, activePersists);
+			if (persistBatch.mock.calls.length === 1) {
+				await new Promise<void>((resolve) => {
+					releaseFirst = resolve;
+				});
+			}
+			activePersists -= 1;
+			return { error: null };
+		});
+
+		const buffer = new ClickAnalyticsBuffer({
+			maxBufferSize: 10,
+			batchSize: 2,
+			flushIntervalMs: 60_000,
+			persistBatch,
+		});
+
+		// Trigger an in-flight flush (batch of 2)
+		buffer.enqueue({ shortLinkId: "a1" });
+		buffer.enqueue({ shortLinkId: "a2" });
+		expect(persistBatch).toHaveBeenCalledTimes(1);
+
+		// Call clear() while batch 1 is still awaiting persistBatch
+		buffer.clear();
+
+		// Enqueue a new batch while batch 1 is still in flight — must NOT start overlapping persistBatch
+		buffer.enqueue({ shortLinkId: "b1" });
+		buffer.enqueue({ shortLinkId: "b2" });
+		expect(persistBatch).toHaveBeenCalledTimes(1);
+		expect(maxConcurrentPersists).toBe(1);
+
+		// Finish batch 1; stale cleared generation must not be counted as post-clear flushed
+		releaseFirst();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(metrics.analyticsFlushed).toBe(0);
+		expect(buffer.pendingCount).toBe(2);
+
+		// Now a subsequent flush persists the post-clear batch cleanly
+		const flushed = await buffer.flush();
+		expect(flushed).toBe(2);
+		expect(maxConcurrentPersists).toBe(1);
+		expect(metrics.analyticsFlushed).toBe(2);
+		buffer.clear();
+	});
 });

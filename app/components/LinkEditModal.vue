@@ -304,6 +304,7 @@ const props = defineProps<{
 const emit = defineEmits<{
 	(e: "update:modelValue", value: boolean): void;
 	(e: "updated", link: UpdatedLinkPayload): void;
+	(e: "busyChange", busy: boolean): void;
 }>();
 
 const { patch: fetchPatch, FetcherError } = useFetcher();
@@ -363,6 +364,11 @@ watch(
 );
 
 watch(isOpen, (value) => {
+	// Keep modal locked while a PATCH is in flight so another mutation cannot overlap
+	if (!value && saving.value) {
+		isOpen.value = true;
+		return;
+	}
 	emit("update:modelValue", value);
 });
 
@@ -420,6 +426,7 @@ async function submitUpdate() {
 	if (!canSubmit.value || saving.value) return;
 
 	saving.value = true;
+	emit("busyChange", true);
 	error.value = "";
 
 	try {
@@ -467,6 +474,7 @@ async function submitUpdate() {
 		}
 	} finally {
 		saving.value = false;
+		emit("busyChange", false);
 	}
 }
 </script>

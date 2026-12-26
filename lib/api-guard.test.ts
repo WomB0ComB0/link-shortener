@@ -926,6 +926,65 @@ describe("API guard & distributed rate limiter", () => {
 		expect(memory.refunded.login).toHaveLength(0);
 	});
 
+	it("does not allow a Window-0 Redis timeout to reset Window-1 local fallback limits (TLA-ts regression)", async () => {
+		const windowMs = RATE_LIMITS.auth.windowSeconds * 1000;
+		const limit = RATE_LIMITS.auth.localFallbackLimit;
+		let clock = windowMs - 10; // near end of Window 0
+
+		let releaseHangingStore!: () => void;
+		const hangingStore = createMemoryGuardBackend(() => clock);
+		const slowBackend: GuardBackend = {
+			bans: {
+				lookup: () =>
+					new Promise((resolve) => {
+						releaseHangingStore = () =>
+							resolve({ ipScore: null, slowScore: null, cidrs: [] });
+					}),
+			},
+			limiters: hangingStore.backend.limiters,
+		};
+
+		let backendAvailable = true;
+		const guard = createApiGuard({
+			getBackend: () => (backendAvailable ? slowBackend : null),
+			now: () => clock,
+			budgetMs: 25,
+		});
+
+		// Request 1 starts in Window 0 and hangs on Redis
+		const timedOutReq = guard.check({
+			method: "POST",
+			pathname: "/api/auth/login",
+			clientIp: "198.51.100.88",
+		});
+
+		// Wall clock advances into Window 1; circuit/local fallback fills Window 1 to `limit`
+		clock = windowMs + 100;
+		backendAvailable = false;
+		for (let i = 0; i < limit; i++) {
+			const res = await guard.check({
+				method: "POST",
+				pathname: "/api/auth/login",
+				clientIp: "198.51.100.88",
+			});
+			expect(res.kind).toBe("allow");
+		}
+
+		// Request 1 now times out in Window 1 and falls back to localLimiter:
+		// must be denied (not wipe Window 1's counter by passing stale Window-0 startedAt!)
+		const fallbackVerdict = await timedOutReq;
+		expect(fallbackVerdict.kind).toBe("limit");
+
+		// Next request in Window 1 must still be denied
+		const afterVerdict = await guard.check({
+			method: "POST",
+			pathname: "/api/auth/login",
+			clientIp: "198.51.100.88",
+		});
+		expect(afterVerdict.kind).toBe("limit");
+		releaseHangingStore?.();
+	});
+
 	it("builds standard IETF RateLimit-* + RateLimit-Policy + legacy X-RateLimit-* headers", () => {
 		const nowMs = 1_700_000_000_000;
 		const headers = buildRateLimitHeaders(

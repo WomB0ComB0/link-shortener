@@ -115,6 +115,7 @@ export class ClickAnalyticsBuffer {
 	private readonly queue: ClickInsertRow[] = [];
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private flushing = false;
+	private generation = 0;
 
 	private readonly maxBufferSize: number;
 	private readonly batchSize: number;
@@ -186,15 +187,20 @@ export class ClickAnalyticsBuffer {
 			this.timer = null;
 		}
 
+		const flushGeneration = this.generation;
 		let totalFlushed = 0;
 		try {
-			while (this.queue.length > 0) {
+			while (this.queue.length > 0 && this.generation === flushGeneration) {
 				const batch = this.queue.splice(0, this.batchSize);
 				const { error } = await this.persistBatch(batch);
 				if (error) {
 					metrics.analyticsFlushErrors += 1;
 					console.error("[Analytics] Failed to flush click batch:", error);
 					// Never re-enqueue unboundedly; drop failed batch to protect memory.
+					break;
+				}
+				if (this.generation !== flushGeneration) {
+					// Buffer was cleared while `persistBatch` was in flight; stop draining.
 					break;
 				}
 				totalFlushed += batch.length;
@@ -223,7 +229,9 @@ export class ClickAnalyticsBuffer {
 			clearTimeout(this.timer);
 			this.timer = null;
 		}
-		this.flushing = false;
+		// Advance generation so any in-flight `flush()` exits cleanly after its
+		// current batch without breaking mutual exclusion on `this.flushing`.
+		this.generation += 1;
 	}
 }
 

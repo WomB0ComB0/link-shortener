@@ -39,13 +39,17 @@ interface WindowEntry {
 	currCount: number;
 }
 
-/** Carry `existing` into the window starting at `currentWindowStart` (fresh entry if stale). */
+/**
+ * Carry `existing` into the window starting at `currentWindowStart` (fresh entry if stale).
+ * Never regresses backwards in time: if a late/stale timestamp arrives for an older window,
+ * keep `existing` intact so newer window counts can never be wiped.
+ */
 function rollWindow(
 	existing: WindowEntry | undefined,
 	currentWindowStart: number,
 	windowMs: number,
 ): WindowEntry {
-	if (existing?.windowStart === currentWindowStart) {
+	if (existing && currentWindowStart <= existing.windowStart) {
 		return existing;
 	}
 	if (existing?.windowStart === currentWindowStart - windowMs) {
@@ -111,18 +115,19 @@ export class LocalSlidingWindowLimiter {
 	): LocalLimitResult {
 		const effectiveLimit = Math.max(1, limit);
 		const currentWindowStart = Math.floor(nowMs / windowMs) * windowMs;
-		const reset = currentWindowStart + windowMs;
 
 		const existing = this.buckets.get(key);
 		const entry = rollWindow(existing, currentWindowStart, windowMs);
+		const effectiveNowMs = Math.max(nowMs, entry.windowStart);
+		const reset = entry.windowStart + windowMs;
 		if (existing) {
 			// Refresh LRU position
 			this.buckets.delete(key);
 		}
 
 		const prevWeight = previousWindowWeight(
-			nowMs,
-			currentWindowStart,
+			effectiveNowMs,
+			entry.windowStart,
 			windowMs,
 		);
 		const estimatedBefore = entry.prevCount * prevWeight + entry.currCount;
@@ -172,9 +177,10 @@ export class LocalSlidingWindowLimiter {
 			currentWindowStart,
 			windowMs,
 		);
+		const effectiveNowMs = Math.max(nowMs, entry.windowStart);
 		const prevWeight = previousWindowWeight(
-			nowMs,
-			currentWindowStart,
+			effectiveNowMs,
+			entry.windowStart,
 			windowMs,
 		);
 		const used = entry.prevCount * prevWeight + entry.currCount;
@@ -185,7 +191,7 @@ export class LocalSlidingWindowLimiter {
 			limit: effectiveLimit,
 			remaining: Math.max(0, Math.floor(effectiveLimit - used)),
 			reset: success
-				? currentWindowStart + windowMs
+				? entry.windowStart + windowMs
 				: earliestRetry(entry, effectiveLimit, windowMs, cost),
 		};
 	}

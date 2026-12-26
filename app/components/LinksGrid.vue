@@ -59,6 +59,7 @@
 				:toggling="togglingId === link.id"
 				:can-change-visibility="canChangeVisibility"
 				:visibility-busy="visibilityBusyIds?.has(link.id) ?? false"
+				:busy="isLinkBusy(link.id)"
 				@view-analytics="handleViewAnalytics"
 				@change-visibility="emit('changeVisibility', $event)"
 				@edit="handleEdit"
@@ -78,6 +79,7 @@
 			v-model="showEditModal"
 			:link="editingLink"
 			@updated="emit('linkUpdated', $event)"
+			@busy-change="handleModalBusy(editingLink.id, $event)"
 		/>
 
 		<LinkDeleteModal
@@ -85,6 +87,7 @@
 			v-model="showDeleteModal"
 			:link="deletingLink"
 			@deleted="emit('linkDeleted', $event)"
+			@busy-change="handleModalBusy(deletingLink.id, $event)"
 		/>
 	</div>
 </template>
@@ -93,7 +96,7 @@
 import { ref } from "vue";
 import type { EditableLink, UpdatedLinkPayload } from "./LinkEditModal.vue";
 
-withDefaults(
+const props = withDefaults(
 	defineProps<{
 		links: EditableLink[];
 		showAnalytics?: boolean;
@@ -105,6 +108,8 @@ withDefaults(
 		canChangeVisibility?: boolean;
 		/** Links whose visibility change is being saved. */
 		visibilityBusyIds?: ReadonlySet<string>;
+		/** Links with any mutation currently in flight. */
+		mutatingIds?: ReadonlySet<string>;
 	}>(),
 	{
 		showAnalytics: false,
@@ -114,6 +119,7 @@ withDefaults(
 		skeletonCount: 6,
 		canChangeVisibility: false,
 		visibilityBusyIds: undefined,
+		mutatingIds: undefined,
 	},
 );
 
@@ -122,6 +128,7 @@ const emit = defineEmits<{
 	linkUpdated: [link: UpdatedLinkPayload];
 	linkDeleted: [id: string];
 	toggleActive: [link: EditableLink];
+	modalBusyChange: [id: string | null];
 }>();
 
 const showAnalyticsModal = ref(false);
@@ -130,6 +137,21 @@ const showEditModal = ref(false);
 const editingLink = ref<EditableLink | null>(null);
 const showDeleteModal = ref(false);
 const deletingLink = ref<EditableLink | null>(null);
+const modalBusyId = ref<string | null>(null);
+
+function isLinkBusy(id: string): boolean {
+	return (
+		props.togglingId === id ||
+		modalBusyId.value === id ||
+		(props.visibilityBusyIds?.has(id) ?? false) ||
+		(props.mutatingIds?.has(id) ?? false)
+	);
+}
+
+function handleModalBusy(id: string, busy: boolean) {
+	modalBusyId.value = busy ? id : null;
+	emit("modalBusyChange", modalBusyId.value);
+}
 
 function handleViewAnalytics(link: { id: string; shortUrl: string }) {
 	selectedLink.value = link;
@@ -137,11 +159,13 @@ function handleViewAnalytics(link: { id: string; shortUrl: string }) {
 }
 
 function handleEdit(link: EditableLink) {
+	if (isLinkBusy(link.id)) return;
 	editingLink.value = link;
 	showEditModal.value = true;
 }
 
 function handleDelete(link: EditableLink) {
+	if (isLinkBusy(link.id)) return;
 	deletingLink.value = link;
 	showDeleteModal.value = true;
 }

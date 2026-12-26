@@ -178,4 +178,136 @@ describe("RedirectCache (L1 LRU + single-flight + L2 Redis + DB fallback)", () =
 			(brokenRedis.get as ReturnType<typeof vi.fn>).mock.calls.length,
 		).toBe(redisCallsAtTrip);
 	});
+
+	it("prevents stale fire-and-forget L2 redis.set from resurrecting an invalidated entry (TLA-ts regression)", async () => {
+		const store = new Map<string, string>();
+		let releaseSlowSet!: () => void;
+		let setStartedHook!: () => void;
+		const slowSetStarted = new Promise<void>((resolve) => {
+			setStartedHook = resolve;
+		});
+
+		const redis = {
+			get: vi.fn(async (key: string) => store.get(key) ?? null),
+			set: vi.fn(async (key: string, value: string) => {
+				setStartedHook();
+				await new Promise<void>((resolve) => {
+					releaseSlowSet = resolve;
+				});
+				store.set(key, value);
+				return "OK";
+			}),
+			del: vi.fn(async (...keys: string[]) => {
+				for (const k of keys) store.delete(k);
+				return keys.length;
+			}),
+		} as unknown as Redis;
+
+		let dbUrl = "https://example.com/v1";
+		const queryDb = vi.fn(async () => ({
+			data: {
+				short_links: [
+					{
+						id: "link-race",
+						short_url: "race1",
+						custom_alias: null,
+						original_url: dbUrl,
+						is_active: true,
+						expires_at: null,
+					},
+				],
+			},
+			error: null,
+		}));
+
+		const cache = new RedirectCache({ getRedis: () => redis, queryDb });
+
+		// 1. Cold read fetches v1 from DB and fires async redis.set (still in transit)
+		const first = await cache.resolve("race1");
+		expect(first.status === "ok" && first.entry.kind === "found" && first.entry.originalUrl).toBe(
+			"https://example.com/v1",
+		);
+		await slowSetStarted;
+
+		// 2. Writer updates DB to v2 and calls invalidate while v1's redis.set is still in transit
+		dbUrl = "https://example.com/v2";
+		const invPromise = cache.invalidate(["race1"]);
+
+		// 3. Release the slow v1 redis.set; invalidate must drain it BEFORE redis.del runs
+		releaseSlowSet();
+		await invPromise;
+
+		// 4. L2 Redis must NOT contain stale v1, and next lookup must read fresh v2
+		expect(store.has("short:race1")).toBe(false);
+		expect(cache.localSize).toBe(0);
+	});
+
+	it("prevents an in-flight DB read tainted by concurrent invalidate from backfilling stale data into L1 or L2 (TLA-ts regression)", async () => {
+		const { redis, store } = makeFakeRedis();
+		let releaseFirstDb!: (val: unknown) => void;
+		let dbCalls = 0;
+
+		const queryDb = vi.fn(() => {
+			dbCalls += 1;
+			if (dbCalls === 1) {
+				return new Promise<{ data: { short_links: never[] } | null; error: Error | null }>((resolve) => {
+					releaseFirstDb = resolve as (val: unknown) => void;
+				});
+			}
+			return Promise.resolve({
+				data: {
+					short_links: [
+						{
+							id: "link-race-2",
+							short_url: "race2",
+							custom_alias: null,
+							original_url: "https://example.com/v2",
+							is_active: false,
+							expires_at: null,
+						},
+					],
+				},
+				error: null,
+			});
+		});
+
+		const cache = new RedirectCache({ getRedis: () => redis, queryDb });
+
+		// Start read #1 (pauses inside DB query)
+		const staleRead = cache.resolve("race2");
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// Concurrent update/delete invalidates while read #1 is still in flight
+		await cache.invalidate(["race2"]);
+
+		// Read #1 resolves with stale v1 row — must NOT populate L1 or L2
+		releaseFirstDb({
+			data: {
+				short_links: [
+					{
+						id: "link-race-2",
+						short_url: "race2",
+						custom_alias: null,
+						original_url: "https://example.com/v1",
+						is_active: true,
+						expires_at: null,
+					},
+				],
+			},
+			error: null,
+		});
+		await staleRead;
+
+		expect(cache.localSize).toBe(0);
+		expect(store.has("short:race2")).toBe(false);
+
+		// Subsequent lookup hits DB and caches fresh paused v2
+		const fresh = await cache.resolve("race2");
+		expect(fresh.status).toBe("ok");
+		if (fresh.status === "ok" && fresh.entry.kind === "found") {
+			expect(fresh.entry.originalUrl).toBe("https://example.com/v2");
+			expect(fresh.entry.isActive).toBe(false);
+		}
+	});
 });

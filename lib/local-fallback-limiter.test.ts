@@ -110,4 +110,21 @@ describe("LocalSlidingWindowLimiter (bounded weighted sliding-window counter)", 
 		limiter.consume("k4", 5, 60_000, 1000);
 		expect(limiter.size).toBe(3);
 	});
+
+	it("never regresses windowStart or wipes newer counts on out-of-order timestamps (TLA-ts regression)", () => {
+		const limiter = new LocalSlidingWindowLimiter(100);
+		const windowMs = 10_000;
+
+		// Fill Window 1 ([10_000, 20_000)) to the limit of 2
+		expect(limiter.consume("auth:ip:1", 2, windowMs, 11_000).success).toBe(true);
+		expect(limiter.consume("auth:ip:1", 2, windowMs, 11_500).success).toBe(true);
+		expect(limiter.consume("auth:ip:1", 2, windowMs, 11_500).success).toBe(false);
+
+		// A delayed/stale timestamp from Window 0 (9_500) must NOT wipe Window 1's counter
+		const staleAttempt = limiter.consume("auth:ip:1", 2, windowMs, 9_500);
+		expect(staleAttempt.success).toBe(false);
+
+		// Window 1 must remain enforced at 2/2
+		expect(limiter.consume("auth:ip:1", 2, windowMs, 12_000).success).toBe(false);
+	});
 });

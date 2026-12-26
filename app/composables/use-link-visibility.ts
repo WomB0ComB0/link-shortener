@@ -43,6 +43,11 @@ export function withVisibility<T extends VisibilityLink>(
 	);
 }
 
+export interface LinkVisibilityOptions {
+	/** Optional predicate reporting that another mutation is already in flight for `id`. */
+	readonly isBusy?: (id: string) => boolean;
+}
+
 /**
  * Optimistic public-feed toggle for the owner's links: the card flips at once, the
  * server value wins when it answers, and a failure puts the previous value back and
@@ -54,6 +59,7 @@ export function withVisibility<T extends VisibilityLink>(
 export function useLinkVisibility<T extends VisibilityLink>(
 	links: Ref<T[]>,
 	save: (id: string, isPublic: boolean) => Promise<SavedVisibility | null | undefined>,
+	options?: LinkVisibilityOptions,
 ) {
 	const busyIds = ref<ReadonlySet<string>>(new Set());
 	const error = ref("");
@@ -70,7 +76,9 @@ export function useLinkVisibility<T extends VisibilityLink>(
 		isPublic: boolean,
 	): Promise<VisibilityResult> {
 		const link = links.value.find((candidate) => candidate.id === id);
-		if (!link || busyIds.value.has(id)) return { ok: true };
+		if (!link || busyIds.value.has(id) || options?.isBusy?.(id)) {
+			return { ok: true };
+		}
 
 		const previous = link.isPublic === true;
 		error.value = "";

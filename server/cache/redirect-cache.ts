@@ -72,6 +72,10 @@ interface L1Slot {
 	readonly expiresAtMs: number;
 }
 
+interface FlightToken {
+	invalidated: boolean;
+}
+
 export interface RedirectCacheOptions {
 	readonly getRedis?: () => Redis | null;
 	readonly queryDb?: (
@@ -152,6 +156,9 @@ function parseCachedEntry(raw: unknown): CachedRedirectEntry | null {
 export class RedirectCache {
 	private readonly l1 = new Map<string, L1Slot>();
 	private readonly inFlight = new Map<string, Promise<RedirectLookupResult>>();
+	private readonly activeFlights = new Map<string, Set<FlightToken>>();
+	private readonly pendingL2Sets = new Map<string, Set<Promise<unknown>>>();
+	private readonly activeInvalidations = new Map<string, number>();
 	private redisConsecutiveFailures = 0;
 	private redisSkipUntilMs = 0;
 
@@ -236,16 +243,57 @@ export class RedirectCache {
 		this.redisConsecutiveFailures = 0;
 	}
 
-	async resolve(code: string): Promise<RedirectLookupResult> {
-		// 1. L1 hot-key LRU
-		const l1Hit = this.readL1(code);
-		if (l1Hit) {
-			if (l1Hit.kind === "not_found") {
-				metrics.negativeHits += 1;
-			} else {
-				metrics.l1Hits += 1;
+	private isInvalidating(code: string): boolean {
+		return (this.activeInvalidations.get(code) ?? 0) > 0;
+	}
+
+	private trackFlight(code: string, token: FlightToken): void {
+		let set = this.activeFlights.get(code);
+		if (!set) {
+			set = new Set();
+			this.activeFlights.set(code, set);
+		}
+		set.add(token);
+	}
+
+	private untrackFlight(code: string, token: FlightToken): void {
+		const set = this.activeFlights.get(code);
+		if (!set) return;
+		set.delete(token);
+		if (set.size === 0) {
+			this.activeFlights.delete(code);
+		}
+	}
+
+	private trackPendingL2Set(code: string, promise: Promise<unknown>): void {
+		let set = this.pendingL2Sets.get(code);
+		if (!set) {
+			set = new Set();
+			this.pendingL2Sets.set(code, set);
+		}
+		set.add(promise);
+		void promise.finally(() => {
+			const current = this.pendingL2Sets.get(code);
+			if (!current) return;
+			current.delete(promise);
+			if (current.size === 0) {
+				this.pendingL2Sets.delete(code);
 			}
-			return { status: "ok", entry: l1Hit, tier: "l1-hit" };
+		});
+	}
+
+	async resolve(code: string): Promise<RedirectLookupResult> {
+		// 1. L1 hot-key LRU (skip while an invalidation for this key is in flight)
+		if (!this.isInvalidating(code)) {
+			const l1Hit = this.readL1(code);
+			if (l1Hit) {
+				if (l1Hit.kind === "not_found") {
+					metrics.negativeHits += 1;
+				} else {
+					metrics.l1Hits += 1;
+				}
+				return { status: "ok", entry: l1Hit, tier: "l1-hit" };
+			}
 		}
 
 		// 2. Single-flight deduplication per key
@@ -255,25 +303,38 @@ export class RedirectCache {
 			return existingFlight;
 		}
 
-		const flight = this.fetchThrough(code).finally(() => {
-			this.inFlight.delete(code);
+		const token: FlightToken = { invalidated: false };
+		this.trackFlight(code, token);
+
+		const flight = this.fetchThrough(code, token).finally(() => {
+			if (this.inFlight.get(code) === flight) {
+				this.inFlight.delete(code);
+			}
+			this.untrackFlight(code, token);
 		});
 		this.inFlight.set(code, flight);
 		return flight;
 	}
 
-	private async fetchThrough(code: string): Promise<RedirectLookupResult> {
+	private async fetchThrough(
+		code: string,
+		token: FlightToken,
+	): Promise<RedirectLookupResult> {
+		const canPopulateCache = (): boolean =>
+			!token.invalidated && !this.isInvalidating(code);
 		const redis = this.isRedisCircuitOpen() ? null : this.getRedis();
 		const redisKey = cacheKeyFor(code);
 
-		// 3. L2 Redis cache-aside lookup
-		if (redis) {
+		// 3. L2 Redis cache-aside lookup (skip if an invalidation is actively deleting L2)
+		if (redis && canPopulateCache()) {
 			try {
 				const raw = await redis.get(redisKey);
 				this.recordRedisSuccess();
 				const parsed = parseCachedEntry(raw);
 				if (parsed) {
-					this.writeL1(code, parsed);
+					if (canPopulateCache()) {
+						this.writeL1(code, parsed);
+					}
 					if (parsed.kind === "not_found") {
 						metrics.negativeHits += 1;
 					} else {
@@ -311,23 +372,28 @@ export class RedirectCache {
 				}
 			: { kind: "not_found" };
 
-		this.writeL1(code, entry);
+		// Only populate L1/L2 if no invalidation occurred while this read was in flight
+		if (canPopulateCache()) {
+			this.writeL1(code, entry);
 
-		// Populate L2 Redis asynchronously (non-blocking, best-effort)
-		if (redis && !this.isRedisCircuitOpen()) {
-			const ttlSeconds =
-				entry.kind === "not_found"
-					? this.negativeTtlSeconds
-					: computeCacheTtlSeconds(
-							entry.expiresAt,
-							this.now(),
-							this.maxRedisTtlSeconds,
-						);
-			redis
-				.set(redisKey, JSON.stringify(entry), { ex: ttlSeconds })
-				.catch(() => {
-					this.recordRedisFailure();
-				});
+			// Populate L2 Redis asynchronously (non-blocking, tracked so concurrent
+			// `invalidate()` can drain it before executing `redis.del`)
+			if (redis && !this.isRedisCircuitOpen()) {
+				const ttlSeconds =
+					entry.kind === "not_found"
+						? this.negativeTtlSeconds
+						: computeCacheTtlSeconds(
+								entry.expiresAt,
+								this.now(),
+								this.maxRedisTtlSeconds,
+							);
+				const setPromise = redis
+					.set(redisKey, JSON.stringify(entry), { ex: ttlSeconds })
+					.catch(() => {
+						this.recordRedisFailure();
+					});
+				this.trackPendingL2Set(code, setPromise);
+			}
 		}
 
 		return { status: "ok", entry, tier: "miss" };
@@ -339,26 +405,67 @@ export class RedirectCache {
 		];
 		if (unique.length === 0) return;
 
+		const pendingSets: Promise<unknown>[] = [];
+
 		for (const code of unique) {
+			this.activeInvalidations.set(
+				code,
+				(this.activeInvalidations.get(code) ?? 0) + 1,
+			);
 			this.l1.delete(code);
+			// Detach any single-flight read so new callers fetch fresh post-write data,
+			// and taint all active flights so they cannot backfill stale data into L1/L2.
+			this.inFlight.delete(code);
+			const flights = this.activeFlights.get(code);
+			if (flights) {
+				for (const token of flights) {
+					token.invalidated = true;
+				}
+			}
+			const inFlightSets = this.pendingL2Sets.get(code);
+			if (inFlightSets) {
+				for (const p of inFlightSets) {
+					pendingSets.push(p);
+				}
+			}
 		}
 		metrics.cacheInvalidations += unique.length;
 
-		const redis = this.getRedis();
-		if (!redis) return;
-
 		try {
+			// Wait for any already-dispatched fire-and-forget `redis.set` to settle
+			// before issuing `redis.del`, preventing a stale L2 write from landing after del.
+			if (pendingSets.length > 0) {
+				await Promise.allSettled(pendingSets);
+			}
+
+			const redis = this.getRedis();
+			if (!redis) return;
+
 			const keys = unique.map(cacheKeyFor);
 			await redis.del(...keys);
 			this.recordRedisSuccess();
 		} catch {
 			this.recordRedisFailure();
+		} finally {
+			for (const code of unique) {
+				const remaining = (this.activeInvalidations.get(code) ?? 1) - 1;
+				if (remaining <= 0) {
+					this.activeInvalidations.delete(code);
+				} else {
+					this.activeInvalidations.set(code, remaining);
+				}
+			}
 		}
 	}
 
 	clearLocal(): void {
 		this.l1.clear();
 		this.inFlight.clear();
+		for (const flights of this.activeFlights.values()) {
+			for (const token of flights) {
+				token.invalidated = true;
+			}
+		}
 		this.redisConsecutiveFailures = 0;
 		this.redisSkipUntilMs = 0;
 	}
