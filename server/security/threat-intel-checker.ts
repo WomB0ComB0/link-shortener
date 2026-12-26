@@ -82,7 +82,12 @@ export interface ThreatIntelOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 2000;
-const threatIntelCache = new NodeCache({ stdTTL: 900 }); // 15 minutes
+const THREAT_INTEL_MAX_KEYS = 5000;
+const threatIntelCache = new NodeCache({
+	stdTTL: 900,
+	maxKeys: THREAT_INTEL_MAX_KEYS,
+	useClones: false,
+}); // 15 minutes
 
 const CLOUDFLARE_SECURITY_DOH = "https://security.cloudflare-dns.com/dns-query";
 const QUAD9_DNS_SERVER = "9.9.9.9";
@@ -111,6 +116,7 @@ async function fetchDohJson(
 	});
 
 	if (!response.ok) {
+		await response.body?.cancel().catch(() => undefined);
 		throw new Error(`HTTP ${response.status}`);
 	}
 
@@ -266,6 +272,7 @@ async function checkUrlhaus(
 		});
 
 		if (!response.ok) {
+			await response.body?.cancel().catch(() => undefined);
 			return {
 				checked: false,
 				hit: null,
@@ -415,7 +422,11 @@ export async function checkThreatIntel(
 	});
 
 	if (checkedProviders.length > 0) {
-		threatIntelCache.set(cacheKey, output);
+		try {
+			threatIntelCache.set(cacheKey, output);
+		} catch {
+			// Cache at maxKeys capacity: skip storing and recompute on next lookup.
+		}
 	}
 
 	return output;

@@ -61,8 +61,13 @@ import {
 } from "./threat-intel-checker";
 import { UrlValidationResult, validateUrl } from "./url-validator";
 
-// Cache verification results for 1 hour
-const verificationCache = new NodeCache({ stdTTL: 3600 });
+// Cache verification results for 1 hour (bounded to prevent unbounded RAM growth)
+const VERIFICATION_CACHE_MAX_KEYS = 2000;
+const verificationCache = new NodeCache({
+	stdTTL: 3600,
+	maxKeys: VERIFICATION_CACHE_MAX_KEYS,
+	useClones: false,
+});
 
 /**
  * Seconds to keep a result whose Safe Browsing lookup failed, so the URL is checked
@@ -628,10 +633,14 @@ export async function verifyLink(
 	});
 
 	// Cache the result under option-scoped key; briefly when Safe Browsing failed
-	if (hasExternalMalwareFeedError) {
-		verificationCache.set(cacheKey, result, DEGRADED_RESULT_TTL_SECONDS);
-	} else {
-		verificationCache.set(cacheKey, result);
+	try {
+		if (hasExternalMalwareFeedError) {
+			verificationCache.set(cacheKey, result, DEGRADED_RESULT_TTL_SECONDS);
+		} else {
+			verificationCache.set(cacheKey, result);
+		}
+	} catch {
+		// Cache at maxKeys capacity: skip storing and recompute on next lookup.
 	}
 
 	return result;

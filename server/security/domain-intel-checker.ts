@@ -56,7 +56,12 @@ export class DomainIntelCheckResult extends S.Class<DomainIntelCheckResult>(
 const DEFAULT_TIMEOUT_MS = 2500;
 const NEW_DOMAIN_HIGH_RISK_DAYS = 7;
 const NEW_DOMAIN_WARN_DAYS = 30;
-const domainIntelCache = new NodeCache({ stdTTL: 21_600 }); // 6 hours
+const DOMAIN_INTEL_MAX_KEYS = 5000;
+const domainIntelCache = new NodeCache({
+	stdTTL: 21_600,
+	maxKeys: DOMAIN_INTEL_MAX_KEYS,
+	useClones: false,
+}); // 6 hours
 
 // Common multi-label public suffixes for accurate RDAP / apex domain extraction
 const MULTI_PART_PUBLIC_SUFFIXES = new Set([
@@ -184,6 +189,7 @@ async function queryRdap(
 	);
 
 	if (!response.ok) {
+		await response.body?.cancel().catch(() => undefined);
 		throw new Error(`RDAP HTTP ${response.status}`);
 	}
 
@@ -245,7 +251,10 @@ async function queryDnssec(
 				signal: AbortSignal.timeout(timeoutMs),
 			},
 		);
-		if (!response.ok) return null;
+		if (!response.ok) {
+			await response.body?.cancel().catch(() => undefined);
+			return null;
+		}
 		const data = (await response.json()) as { AD?: boolean };
 		return typeof data.AD === "boolean" ? data.AD : null;
 	} catch {
@@ -425,7 +434,11 @@ export async function checkDomainIntel(
 		checkTime: Date.now() - startTime,
 	});
 
-	domainIntelCache.set(domain, result);
+	try {
+		domainIntelCache.set(domain, result);
+	} catch {
+		// Cache at maxKeys capacity: skip storing and recompute on next lookup.
+	}
 	return result;
 }
 
