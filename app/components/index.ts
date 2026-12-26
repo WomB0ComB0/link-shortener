@@ -24,6 +24,8 @@ export { default as EdgeHaze } from "./EdgeHaze.vue";
 export { default as LightRays } from "./LightRays.vue";
 export { default as LinkAnalytics } from "./LinkAnalytics.vue";
 export { default as LinkCard } from "./LinkCard.vue";
+export { default as LinkDeleteModal } from "./LinkDeleteModal.vue";
+export { default as LinkEditModal } from "./LinkEditModal.vue";
 export { default as LinkHealthBadge } from "./LinkHealthBadge.vue";
 export { default as LinksGrid } from "./LinksGrid.vue";
 export { default as MobileNavBar } from "./MobileNavBar.vue";

@@ -19,6 +19,7 @@
  *
  * Follows DB-first write + immediate cache invalidation:
  * - Re-runs the 9-stage `verifyLink` security pipeline when `originalUrl` changes.
+ * - Never writes `short_url` or `custom_alias` so links cannot move onto reserved paths.
  * - Updates Hasura/Postgres first.
  * - Invalidates both L1 in-process LRU and L2 Redis keys (`short:<code>`).
  */
@@ -97,10 +98,27 @@ export default defineEventHandler(async (event) => {
 
 	if (body.originalUrl !== undefined) {
 		const normalized = normalizeDestinationUrl(body.originalUrl);
-		const verification = await verifyLink(normalized, {
-			skipCache: false,
-			timeout: 10_000,
-		});
+		let verification: Awaited<ReturnType<typeof verifyLink>>;
+		try {
+			verification = await verifyLink(normalized, {
+				skipCache: false,
+				timeout: 10_000,
+			});
+		} catch (verificationError: unknown) {
+			if (
+				typeof verificationError === "object" &&
+				verificationError !== null &&
+				"statusCode" in verificationError
+			) {
+				throw verificationError;
+			}
+			throw createError({
+				statusCode: 503,
+				statusMessage: "Security Verification Unavailable",
+				message:
+					"Unable to complete security verification for this URL. Please try again.",
+			});
+		}
 		if (
 			!verification.isVerified ||
 			verification.overallRisk === "critical" ||
@@ -124,7 +142,22 @@ export default defineEventHandler(async (event) => {
 	}
 
 	if (body.expiresAt !== undefined) {
-		changes.expires_at = body.expiresAt ? body.expiresAt.toISOString() : null;
+		if (body.expiresAt === null) {
+			changes.expires_at = null;
+		} else {
+			const iso = body.expiresAt.toISOString();
+			if (
+				iso !== existing.expires_at &&
+				body.expiresAt.getTime() <= Date.now()
+			) {
+				throw createError({
+					statusCode: 400,
+					statusMessage: "Bad Request",
+					message: "Expiration date must be in the future.",
+				});
+			}
+			changes.expires_at = iso;
+		}
 	}
 
 	if (body.isPublic !== undefined) {

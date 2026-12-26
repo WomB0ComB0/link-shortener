@@ -55,10 +55,15 @@
 				:key="link.id"
 				:link="link"
 				:show-analytics="showAnalytics"
+				:manageable="manageable"
+				:toggling="togglingId === link.id"
 				:can-change-visibility="canChangeVisibility"
 				:visibility-busy="visibilityBusyIds?.has(link.id) ?? false"
 				@view-analytics="handleViewAnalytics"
 				@change-visibility="emit('changeVisibility', $event)"
+				@edit="handleEdit"
+				@delete="handleDelete"
+				@toggle-active="emit('toggleActive', $event)"
 			/>
 		</template>
 
@@ -67,24 +72,33 @@
 			v-model="showAnalyticsModal"
 			:link="selectedLink"
 		/>
+
+		<LinkEditModal
+			v-if="editingLink"
+			v-model="showEditModal"
+			:link="editingLink"
+			@updated="emit('linkUpdated', $event)"
+		/>
+
+		<LinkDeleteModal
+			v-if="deletingLink"
+			v-model="showDeleteModal"
+			:link="deletingLink"
+			@deleted="emit('linkDeleted', $event)"
+		/>
 	</div>
 </template>
 
 <script lang="ts" setup>
 import { ref } from "vue";
+import type { EditableLink, UpdatedLinkPayload } from "./LinkEditModal.vue";
 
 withDefaults(
 	defineProps<{
-		links: Array<{
-			id: string;
-			shortUrl: string;
-			originalUrl: string;
-			customAlias?: string | null;
-			createdAt: string | Date;
-			totalClicks?: number;
-			isPublic?: boolean;
-		}>;
+		links: EditableLink[];
 		showAnalytics?: boolean;
+		manageable?: boolean;
+		togglingId?: string | null;
 		loading?: boolean;
 		skeletonCount?: number;
 		/** Show each card's public-feed switch (the owner's own links only). */
@@ -94,6 +108,8 @@ withDefaults(
 	}>(),
 	{
 		showAnalytics: false,
+		manageable: false,
+		togglingId: null,
 		loading: false,
 		skeletonCount: 6,
 		canChangeVisibility: false,
@@ -103,13 +119,30 @@ withDefaults(
 
 const emit = defineEmits<{
 	changeVisibility: [request: { id: string; isPublic: boolean }];
+	linkUpdated: [link: UpdatedLinkPayload];
+	linkDeleted: [id: string];
+	toggleActive: [link: EditableLink];
 }>();
 
 const showAnalyticsModal = ref(false);
 const selectedLink = ref<{ id: string; shortUrl: string } | null>(null);
+const showEditModal = ref(false);
+const editingLink = ref<EditableLink | null>(null);
+const showDeleteModal = ref(false);
+const deletingLink = ref<EditableLink | null>(null);
 
 function handleViewAnalytics(link: { id: string; shortUrl: string }) {
 	selectedLink.value = link;
 	showAnalyticsModal.value = true;
+}
+
+function handleEdit(link: EditableLink) {
+	editingLink.value = link;
+	showEditModal.value = true;
+}
+
+function handleDelete(link: EditableLink) {
+	deletingLink.value = link;
+	showDeleteModal.value = true;
 }
 </script>

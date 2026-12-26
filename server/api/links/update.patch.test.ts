@@ -45,10 +45,11 @@ describe("PATCH /api/links/update", () => {
 	});
 
 	it("rejects requests without an authenticated user before loading the link", async () => {
-
-		await expect(updateHandler({ context: {} } as never)).rejects.toMatchObject({
-			statusCode: 401,
-		});
+		await expect(updateHandler({ context: {} } as never)).rejects.toMatchObject(
+			{
+				statusCode: 401,
+			},
+		);
 		expect(readBody).not.toHaveBeenCalled();
 		expect(executeQuery).not.toHaveBeenCalled();
 		expect(executeMutation).not.toHaveBeenCalled();
@@ -386,5 +387,72 @@ describe("PATCH /api/links/update", () => {
 			updateHandler({ context: { user: { id: "owner-1" } } } as never),
 		).rejects.toMatchObject({ statusCode: 400 });
 		expect(executeMutation).not.toHaveBeenCalled();
+	});
+
+	it("clears expiresAt to null and rejects new expiration dates in the past", async () => {
+		readBody.mockResolvedValueOnce({ id: LINK_ID, expiresAt: null });
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com",
+					is_active: true,
+					expires_at: "2030-01-01T00:00:00.000Z",
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: {
+				update_short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		const cleared = await updateHandler({
+			context: { user: { id: "owner-1" } },
+		} as never);
+		expect(cleared.expiresAt).toBeUndefined();
+		expect(executeMutation).toHaveBeenCalledWith(expect.any(String), {
+			id: LINK_ID,
+			changes: { expires_at: null },
+		});
+
+		readBody.mockResolvedValueOnce({
+			id: LINK_ID,
+			expiresAt: "2020-01-01T00:00:00.000Z",
+		});
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+
+		await expect(
+			updateHandler({ context: { user: { id: "owner-1" } } } as never),
+		).rejects.toMatchObject({ statusCode: 400 });
 	});
 });

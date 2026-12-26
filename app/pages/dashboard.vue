@@ -47,7 +47,7 @@
 			<StatStrip
 				aria-label="Your links summary"
 				:loading="loading"
-				:placeholder-count="3"
+				:placeholder-count="4"
 				:items="statItems"
 			/>
 		</template>
@@ -85,17 +85,80 @@
 			@retry="reloadUserLinks"
 		/>
 
-		<!-- Links Grid -->
-		<LinksGrid
-			v-else-if="loading || userLinks.length > 0"
-			:links="userLinks"
-			:show-analytics="true"
-			:loading="loading"
-			:skeleton-count="6"
-			:can-change-visibility="true"
-			:visibility-busy-ids="visibilityBusyIds"
-			@change-visibility="handleVisibilityChange"
-		/>
+		<template v-else-if="loading || userLinks.length > 0">
+			<!-- Search & Status Filter Bar -->
+			<div
+				v-if="!loading && userLinks.length > 0"
+				class="flex flex-col gap-3 rounded-tile border border-hairline bg-surface-1 p-3 sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="console-field-shell sm:max-w-sm">
+					<span class="flex items-center pl-3 text-faint" aria-hidden="true">
+						<UIcon name="i-heroicons-magnifying-glass" class="size-4" />
+					</span>
+					<input
+						v-model="searchQuery"
+						type="search"
+						placeholder="Search by alias or URL…"
+						aria-label="Search your links"
+						autocomplete="off"
+					/>
+				</div>
+
+				<div
+					role="group"
+					aria-label="Filter links by status"
+					class="flex flex-wrap items-center gap-1.5"
+				>
+					<button
+						v-for="option in STATUS_FILTERS"
+						:key="option.id"
+						type="button"
+						class="console-chip"
+						:class="statusFilter === option.id && 'console-chip-active'"
+						@click="statusFilter = option.id"
+					>
+						{{ option.label }}
+					</button>
+				</div>
+			</div>
+
+			<!-- Filtered Empty State -->
+			<div
+				v-if="!loading && filteredLinks.length === 0"
+				class="rounded-tile border border-hairline bg-surface-1 px-6 py-12 text-center"
+			>
+				<p class="tile-title text-foreground">No matching links</p>
+				<p class="mt-1 tile-sub text-muted-foreground">
+					Try clearing your search or status filter.
+				</p>
+				<div class="mt-4">
+					<button
+						type="button"
+						class="console-btn console-btn-outline"
+						@click="resetFilters"
+					>
+						Clear filters
+					</button>
+				</div>
+			</div>
+
+			<!-- Links Grid -->
+			<LinksGrid
+				v-else
+				:links="filteredLinks"
+				:show-analytics="true"
+				:manageable="true"
+				:toggling-id="togglingId"
+				:loading="loading"
+				:skeleton-count="6"
+				:can-change-visibility="true"
+				:visibility-busy-ids="visibilityBusyIds"
+				@change-visibility="handleVisibilityChange"
+				@link-updated="handleLinkUpdated"
+				@link-deleted="handleLinkDeleted"
+				@toggle-active="handleToggleActive"
+			/>
+		</template>
 
 		<!-- Empty State -->
 		<div
@@ -175,15 +238,36 @@
 
 <script lang="ts" setup>
 import { computed, onMounted, ref } from "vue";
+import type {
+	EditableLink,
+	UpdatedLinkPayload,
+} from "../components/LinkEditModal.vue";
 import { useAuth, useFetcher, useLinkVisibility } from "../composables";
 import { PAGE_CARDS } from "../constants/page-cards";
 
+type StatusFilter = "all" | "active" | "paused" | "public";
+
+const STATUS_FILTERS: ReadonlyArray<{ id: StatusFilter; label: string }> = [
+	{ id: "all", label: "All" },
+	{ id: "active", label: "Active" },
+	{ id: "paused", label: "Paused" },
+	{ id: "public", label: "Public" },
+];
 const { get: fetchGet, patch: fetchPatch, FetcherError } = useFetcher();
 const { isAuthenticated, logout, syncFromStorage } = useAuth();
 const router = useRouter();
-const userLinks = ref<any[]>([]);
+const toast = useToast();
+
+const userLinks = ref<EditableLink[]>([]);
 const loading = ref(true);
 const loadError = ref("");
+const searchQuery = ref("");
+const statusFilter = ref<StatusFilter>("all");
+const togglingId = ref<string | null>(null);
+
+const activeLinksCount = computed(
+	() => userLinks.value.filter((link) => link.isActive !== false).length,
+);
 
 const {
 	busyIds: visibilityBusyIds,
@@ -252,10 +336,30 @@ const customAliases = computed(
 	() => userLinks.value.filter((link) => Boolean(link.customAlias)).length,
 );
 
+const filteredLinks = computed(() => {
+	const q = searchQuery.value.trim().toLowerCase();
+	return userLinks.value.filter((link) => {
+		const isLinkActive = link.isActive !== false;
+		if (statusFilter.value === "active" && !isLinkActive) return false;
+		if (statusFilter.value === "paused" && isLinkActive) return false;
+		if (statusFilter.value === "public" && link.isPublic !== true) return false;
+		if (!q) return true;
+		return (
+			link.shortUrl.toLowerCase().includes(q) ||
+			link.originalUrl.toLowerCase().includes(q) ||
+			(link.customAlias ?? "").toLowerCase().includes(q)
+		);
+	});
+});
+
 const statItems = computed(() => [
 	{
 		label: userLinks.value.length === 1 ? "link" : "links",
 		value: loadError.value ? null : userLinks.value.length,
+	},
+	{
+		label: "active",
+		value: loadError.value ? null : activeLinksCount.value,
 	},
 	{
 		label: "total clicks",
@@ -279,6 +383,11 @@ onMounted(async () => {
 	}
 });
 
+function resetFilters() {
+	searchQuery.value = "";
+	statusFilter.value = "all";
+}
+
 async function reloadUserLinks() {
 	await fetchUserLinks();
 }
@@ -287,7 +396,7 @@ async function fetchUserLinks() {
 	loading.value = true;
 	loadError.value = "";
 	try {
-		const links = await fetchGet("/api/links/me", {
+		const links = await fetchGet<EditableLink[]>("/api/links/me", {
 			retries: 2,
 			timeout: 10000,
 		});
@@ -302,6 +411,65 @@ async function fetchUserLinks() {
 			err?.message || "Failed to load your links. Please try again.";
 	} finally {
 		loading.value = false;
+	}
+}
+
+function handleLinkUpdated(updated: UpdatedLinkPayload) {
+	const index = userLinks.value.findIndex((item) => item.id === updated.id);
+	if (index === -1) return;
+	const current = userLinks.value[index];
+	if (!current) return;
+	userLinks.value[index] = {
+		...current,
+		shortUrl: updated.shortUrl,
+		originalUrl: updated.originalUrl,
+		customAlias: updated.customAlias ?? null,
+		isActive: updated.isActive,
+		isPublic: updated.isPublic ?? current.isPublic,
+		expiresAt: updated.expiresAt ?? null,
+	};
+}
+
+function handleLinkDeleted(id: string) {
+	userLinks.value = userLinks.value.filter((item) => item.id !== id);
+}
+
+async function handleToggleActive(link: EditableLink) {
+	if (togglingId.value) return;
+	const nextActive = link.isActive === false;
+	togglingId.value = link.id;
+	try {
+		const updated = await fetchPatch<UpdatedLinkPayload>(
+			"/api/links/update",
+			{
+				id: link.id,
+				isActive: nextActive,
+			},
+			{
+				retries: 1,
+				timeout: 10000,
+			},
+		);
+		handleLinkUpdated(updated);
+		toast.add({
+			title: nextActive ? "Link activated" : "Link paused",
+			description: nextActive
+				? `/${updated.shortUrl} is live again.`
+				: `/${updated.shortUrl} is paused (returns 410 Gone).`,
+			color: "success",
+		});
+	} catch (err: any) {
+		if (err instanceof FetcherError && err.status === 401) {
+			await handleLogout();
+			return;
+		}
+		toast.add({
+			title: "Failed to update status",
+			description: err?.message || "Please try again.",
+			color: "error",
+		});
+	} finally {
+		togglingId.value = null;
 	}
 }
 
