@@ -455,4 +455,65 @@ describe("PATCH /api/links/update", () => {
 			updateHandler({ context: { user: { id: "owner-1" } } } as never),
 		).rejects.toMatchObject({ statusCode: 400 });
 	});
+
+	it("returns 404 and cleans redirect cache when row is concurrently deleted before update (TLA-ts verified)", async () => {
+		readBody.mockResolvedValueOnce({
+			id: LINK_ID,
+			isActive: false,
+		});
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: "promo",
+					original_url: "https://example.com",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: { update_short_links_by_pk: null },
+			error: null,
+		});
+
+		await expect(
+			updateHandler({ context: { user: { id: "owner-1" } } } as never),
+		).rejects.toMatchObject({ statusCode: 404 });
+		expect(invalidateRedirectCache).toHaveBeenCalledWith(["abc1234", "promo"]);
+	});
+
+	it("returns 500 when the update mutation fails with a database error", async () => {
+		readBody.mockResolvedValueOnce({
+			id: LINK_ID,
+			isActive: false,
+		});
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "abc1234",
+					custom_alias: null,
+					original_url: "https://example.com",
+					is_active: true,
+					expires_at: null,
+					created_at: "2026-01-01T00:00:00.000Z",
+				},
+			},
+			error: null,
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: null,
+			error: new Error("db timeout"),
+		});
+
+		await expect(
+			updateHandler({ context: { user: { id: "owner-1" } } } as never),
+		).rejects.toMatchObject({ statusCode: 500 });
+	});
 });

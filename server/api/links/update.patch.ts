@@ -199,11 +199,21 @@ export default defineEventHandler(async (event) => {
 		});
 	}
 
-	if (updateError || !updatedData?.update_short_links_by_pk) {
+	if (updateError) {
 		throw createError({
 			statusCode: 500,
 			statusMessage: "Database Error",
 			message: "Failed to update short link",
+		});
+	}
+
+	if (!updatedData?.update_short_links_by_pk) {
+		// Row was concurrently deleted after ownership check; ensure cache is clean and return 404.
+		await invalidateRedirectCache([existing.short_url, existing.custom_alias]);
+		throw createError({
+			statusCode: 404,
+			statusMessage: "Not Found",
+			message: "Short link not found",
 		});
 	}
 

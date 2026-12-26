@@ -127,4 +127,54 @@ describe("DELETE /api/links/delete", () => {
 		).rejects.toMatchObject({ statusCode: 403 });
 		expect(executeMutation).not.toHaveBeenCalled();
 	});
+
+	it("returns 404 and cleans redirect cache when row is concurrently deleted between read and delete (TLA-ts verified)", async () => {
+		getQuery.mockReturnValueOnce({ id: LINK_ID });
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "del1234",
+					custom_alias: "old-alias",
+				},
+			},
+			error: null,
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: { delete_short_links_by_pk: null },
+			error: null,
+		});
+
+		await expect(
+			deleteHandler({ context: { user: { id: "owner-1" } } } as never),
+		).rejects.toMatchObject({ statusCode: 404 });
+		expect(invalidateRedirectCache).toHaveBeenCalledWith([
+			"del1234",
+			"old-alias",
+		]);
+	});
+
+	it("returns 500 when the delete mutation fails with a database error", async () => {
+		getQuery.mockReturnValueOnce({ id: LINK_ID });
+		executeQuery.mockResolvedValueOnce({
+			data: {
+				short_links_by_pk: {
+					id: LINK_ID,
+					user_id: "owner-1",
+					short_url: "del1234",
+					custom_alias: null,
+				},
+			},
+			error: null,
+		});
+		executeMutation.mockResolvedValueOnce({
+			data: null,
+			error: new Error("connection lost"),
+		});
+
+		await expect(
+			deleteHandler({ context: { user: { id: "owner-1" } } } as never),
+		).rejects.toMatchObject({ statusCode: 500 });
+	});
 });
