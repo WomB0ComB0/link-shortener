@@ -244,7 +244,12 @@ import type {
 	EditableLink,
 	UpdatedLinkPayload,
 } from "../components/LinkEditModal.vue";
-import { useAuth, useFetcher, useLinkVisibility } from "../composables";
+import {
+	useAuth,
+	useFetcher,
+	useLinkVisibility,
+	useUserLinks,
+} from "../composables";
 import { PAGE_CARDS } from "../constants/page-cards";
 
 type StatusFilter = "all" | "active" | "paused" | "public";
@@ -260,13 +265,35 @@ const { isAuthenticated, logout, syncFromStorage } = useAuth();
 const router = useRouter();
 const toast = useToast();
 
-const userLinks = ref<EditableLink[]>([]);
-const loading = ref(true);
-const loadError = ref("");
 const searchQuery = ref("");
 const statusFilter = ref<StatusFilter>("all");
-const togglingId = ref<string | null>(null);
 const modalBusyId = ref<string | null>(null);
+
+const {
+	userLinks,
+	loading,
+	loadError,
+	togglingId,
+	fetchUserLinks: loadUserLinks,
+	applyUpdated,
+	applyDeleted,
+	markMutated,
+	toggleActive: submitToggleActive,
+	clearForLogout,
+} = useUserLinks<EditableLink>({
+	list: () =>
+		fetchGet<EditableLink[]>("/api/links/me", {
+			retries: 2,
+			timeout: 10000,
+		}),
+	setActive: (id, isActive) =>
+		fetchPatch<UpdatedLinkPayload>(
+			"/api/links/update",
+			{ id, isActive },
+			{ retries: 0, timeout: 10000 },
+		),
+	isBusy: (id) => isLinkBusy(id),
+});
 
 const activeLinksCount = computed(
 	() => userLinks.value.filter((link) => link.isActive !== false).length,
@@ -278,12 +305,16 @@ const {
 	setVisibility,
 } = useLinkVisibility(
 	userLinks,
-	(id, isPublic) =>
-		fetchPatch<{ isPublic?: boolean }>(
+	async (id, isPublic) => {
+		markMutated();
+		const saved = await fetchPatch<{ isPublic?: boolean }>(
 			"/api/links/update",
 			{ id, isPublic },
 			{ retries: 0, timeout: 10000 },
-		),
+		);
+		markMutated();
+		return saved;
+	},
 	{
 		isBusy: (id) => togglingId.value === id || modalBusyId.value === id,
 	},
@@ -414,91 +445,56 @@ async function reloadUserLinks() {
 }
 
 async function fetchUserLinks() {
-	loading.value = true;
-	loadError.value = "";
-	try {
-		const links = await fetchGet<EditableLink[]>("/api/links/me", {
-			retries: 2,
-			timeout: 10000,
-		});
-		userLinks.value = Array.isArray(links) ? links : [];
-	} catch (err: any) {
-		console.error("Failed to fetch user links:", err);
-		if (err instanceof FetcherError && err.status === 401) {
+	const result = await loadUserLinks();
+	if (!result.ok) {
+		console.error("Failed to fetch user links:", result.error);
+		if (result.error instanceof FetcherError && result.error.status === 401) {
 			await handleLogout();
-			return;
 		}
-		loadError.value =
-			err?.message || "Failed to load your links. Please try again.";
-	} finally {
-		loading.value = false;
 	}
 }
 
 function handleLinkUpdated(updated: UpdatedLinkPayload) {
-	const index = userLinks.value.findIndex((item) => item.id === updated.id);
-	if (index === -1) return;
-	const current = userLinks.value[index];
-	if (!current) return;
-	userLinks.value[index] = {
-		...current,
-		shortUrl: updated.shortUrl,
-		originalUrl: updated.originalUrl,
-		customAlias: updated.customAlias ?? null,
-		isActive: updated.isActive,
-		isPublic: updated.isPublic ?? current.isPublic,
-		expiresAt: updated.expiresAt ?? null,
-	};
+	applyUpdated(updated);
 }
 
 function handleLinkDeleted(id: string) {
 	if (pendingPublicLink.value?.id === id) {
 		pendingPublicLink.value = null;
 	}
-	userLinks.value = userLinks.value.filter((item) => item.id !== id);
+	applyDeleted(id);
 }
 
 async function handleToggleActive(link: EditableLink) {
-	if (togglingId.value || isLinkBusy(link.id)) return;
-	const nextActive = link.isActive === false;
-	togglingId.value = link.id;
-	try {
-		const updated = await fetchPatch<UpdatedLinkPayload>(
-			"/api/links/update",
-			{
-				id: link.id,
-				isActive: nextActive,
-			},
-			{
-				retries: 1,
-				timeout: 10000,
-			},
-		);
-		handleLinkUpdated(updated);
+	const result = await submitToggleActive(link);
+	if (result.ok) {
 		toast.add({
-			title: nextActive ? "Link activated" : "Link paused",
-			description: nextActive
-				? `/${updated.shortUrl} is live again.`
-				: `/${updated.shortUrl} is paused (returns 410 Gone).`,
+			title: result.nextActive ? "Link activated" : "Link paused",
+			description: result.nextActive
+				? `/${result.updated.shortUrl} is live again.`
+				: `/${result.updated.shortUrl} is paused (returns 410 Gone).`,
 			color: "success",
 		});
-	} catch (err: any) {
-		if (err instanceof FetcherError && err.status === 401) {
-			await handleLogout();
-			return;
-		}
-		toast.add({
-			title: "Failed to update status",
-			description: err?.message || "Please try again.",
-			color: "error",
-		});
-	} finally {
-		togglingId.value = null;
+		return;
 	}
+	if (result.ignored) return;
+	if (result.error instanceof FetcherError && result.error.status === 401) {
+		await handleLogout();
+		return;
+	}
+	const message =
+		result.error instanceof Error && result.error.message
+			? result.error.message
+			: "Please try again.";
+	toast.add({
+		title: "Failed to update status",
+		description: message,
+		color: "error",
+	});
 }
 
 async function handleLogout() {
-	userLinks.value = [];
+	clearForLogout();
 	await logout();
 	router.push("/");
 }
