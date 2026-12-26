@@ -164,7 +164,7 @@ test("the owner lists a link publicly only after confirming, and unlists it at o
 
 	const privateSwitch = visibilitySwitch(page, "private1");
 	await privateSwitch.click();
-	const dialog = page.getByRole("dialog");
+	const dialog = page.getByRole("dialog", { name: "List this link publicly?" });
 	await expect(dialog).toContainText("anyone who opens it reaches");
 	await expect(dialog).toContainText(PRIVATE_LINK.originalUrl);
 
@@ -176,10 +176,7 @@ test("the owner lists a link publicly only after confirming, and unlists it at o
 
 	await privateSwitch.click();
 	const listed = page.waitForRequest("**/api/links/update");
-	await page
-		.getByRole("dialog")
-		.getByRole("button", { name: "List publicly" })
-		.click();
+	await dialog.getByRole("button", { name: "List publicly" }).click();
 	await listed;
 	await expect(privateSwitch).toHaveAttribute("aria-checked", "true");
 	expect(requests).toEqual([
@@ -196,11 +193,92 @@ test("the owner lists a link publicly only after confirming, and unlists it at o
 	await showcaseSwitch.click();
 	await unlisted;
 	await expect(showcaseSwitch).toHaveAttribute("aria-checked", "false");
-	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(dialog).toHaveCount(0);
 	expect(requests.at(-1)).toMatchObject({
 		method: "PATCH",
 		body: { id: PUBLIC_LINK.id, isPublic: false },
 	});
+});
+
+test("the owner can edit, pause/resume, and delete links from the dashboard", async ({
+	page,
+}) => {
+	const patchBodies: Array<Record<string, unknown>> = [];
+	const deletedIds: string[] = [];
+
+	await page.route("**/api/links/update", async (route) => {
+		const body = route.request().postDataJSON() as Record<string, unknown>;
+		patchBodies.push(body);
+		const base = body.id === PRIVATE_LINK.id ? PRIVATE_LINK : PUBLIC_LINK;
+		await route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				...base,
+				originalUrl:
+					typeof body.originalUrl === "string"
+						? body.originalUrl
+						: base.originalUrl,
+				isActive:
+					typeof body.isActive === "boolean" ? body.isActive : base.isActive,
+				isPublic:
+					typeof body.isPublic === "boolean" ? body.isPublic : base.isPublic,
+				expiresAt:
+					body.expiresAt === null
+						? undefined
+						: typeof body.expiresAt === "string"
+							? body.expiresAt
+							: base.expiresAt,
+			}),
+		});
+	});
+
+	await page.route("**/api/links/delete**", async (route) => {
+		const id = new URL(route.request().url()).searchParams.get("id") ?? "";
+		deletedIds.push(id);
+		await route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({ deleted: true, id, shortUrl: "private1" }),
+		});
+	});
+
+	await openDashboardWithLinks(page);
+
+	const privateCard = page.locator("article", { hasText: "/private1" });
+
+	// Quick pause toggle
+	const pausedReq = page.waitForRequest("**/api/links/update");
+	await privateCard.getByRole("button", { name: "Pause link" }).click();
+	await pausedReq;
+	await expect(privateCard.getByText("Paused", { exact: true })).toBeVisible();
+	expect(patchBodies.at(-1)).toEqual({ id: PRIVATE_LINK.id, isActive: false });
+
+	// Edit destination URL via modal
+	await privateCard.getByRole("button", { name: "Edit link" }).click();
+	const editDialog = page.getByRole("dialog", { name: "Edit Short Link" });
+	await expect(editDialog).toBeVisible();
+	await editDialog
+		.getByLabel(/Destination URL/i)
+		.fill("https://docs.example.com/updated");
+	const editReq = page.waitForRequest("**/api/links/update");
+	await editDialog.getByRole("button", { name: "Save Changes" }).click();
+	await editReq;
+	await expect(editDialog).toBeHidden();
+	await expect(
+		privateCard.getByText("https://docs.example.com/updated"),
+	).toBeVisible();
+
+	// Delete via confirmation modal
+	await privateCard.getByRole("button", { name: "Delete link" }).click();
+	const deleteDialog = page.getByRole("dialog", { name: "Delete Short Link" });
+	await expect(deleteDialog).toBeVisible();
+	const deleteReq = page.waitForRequest("**/api/links/delete**");
+	await deleteDialog.getByRole("button", { name: "Delete Link" }).click();
+	await deleteReq;
+	await expect(deleteDialog).toBeHidden();
+	await expect(page.getByText("/private1", { exact: true })).toHaveCount(0);
+	expect(deletedIds).toEqual([PRIVATE_LINK.id]);
 });
 
 test("a visibility change the server refuses is undone and explained", async ({
