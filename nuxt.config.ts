@@ -24,7 +24,12 @@ const DEFAULT_OG_ALT = `${app.name}: ${app.description}`;
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
 	compatibilityDate: "2024-11-01",
-	devtools: { enabled: true },
+	devtools: {
+		enabled:
+			process.env.NODE_ENV === "development" &&
+			!process.env.CI &&
+			!process.env.VERCEL,
+	},
 
 	modules: [
 		"@nuxt/fonts",
