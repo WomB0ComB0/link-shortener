@@ -24,6 +24,8 @@ import type { SatoriNode } from "./wolf-mark";
 
 const MAX_RENDER_CACHE = 64;
 const renderCache = new Map<string, Uint8Array>();
+const inflightRenders = new Map<string, Promise<Uint8Array>>();
+let cacheGeneration = 0;
 
 export async function renderOgPng(node: SatoriNode): Promise<Uint8Array> {
 	const fonts = await loadOgFonts();
@@ -45,6 +47,7 @@ export async function renderOgPng(node: SatoriNode): Promise<Uint8Array> {
 
 export async function renderCardCached(
 	page: PageCardText | null,
+	renderer: (node: SatoriNode) => Promise<Uint8Array> = renderOgPng,
 ): Promise<Uint8Array> {
 	const key = page ? `${page.title}\0${page.description}` : "__site__";
 	const cached = renderCache.get(key);
@@ -54,20 +57,44 @@ export async function renderCardCached(
 		return cached;
 	}
 
-	const png = await renderOgPng(
-		page ? createPageCard(page) : createSiteCard(),
-	);
-
-	if (renderCache.size >= MAX_RENDER_CACHE) {
-		const oldest = renderCache.keys().next().value;
-		if (oldest !== undefined) {
-			renderCache.delete(oldest);
-		}
+	const existing = inflightRenders.get(key);
+	if (existing) {
+		return existing;
 	}
-	renderCache.set(key, png);
-	return png;
+
+	const generation = cacheGeneration;
+	let pending: Promise<Uint8Array>;
+	pending = (async () => {
+		try {
+			const png = await renderer(
+				page ? createPageCard(page) : createSiteCard(),
+			);
+
+			if (generation === cacheGeneration) {
+				if (renderCache.has(key)) {
+					renderCache.delete(key);
+				} else if (renderCache.size >= MAX_RENDER_CACHE) {
+					const oldest = renderCache.keys().next().value;
+					if (oldest !== undefined) {
+						renderCache.delete(oldest);
+					}
+				}
+				renderCache.set(key, png);
+			}
+			return png;
+		} finally {
+			if (inflightRenders.get(key) === pending) {
+				inflightRenders.delete(key);
+			}
+		}
+	})();
+
+	inflightRenders.set(key, pending);
+	return pending;
 }
 
 export function clearOgRenderCache(): void {
+	cacheGeneration += 1;
 	renderCache.clear();
+	inflightRenders.clear();
 }

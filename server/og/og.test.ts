@@ -126,6 +126,46 @@ describe("Dynamic OpenGraph cards & Live Console PWA manifest", () => {
 		expect(c1).toBe(c2);
 	});
 
+	it("coalesces concurrent renders per key and ignores detached pre-clear writes (TLA-ts regression)", async () => {
+		clearOgRenderCache();
+		let renderCalls = 0;
+		let releaseFirst!: (bytes: Uint8Array) => void;
+		const firstBytes = new Uint8Array([1, 2, 3]);
+		const freshBytes = new Uint8Array([4, 5, 6]);
+
+		const stubRenderer = async () => {
+			renderCalls += 1;
+			if (renderCalls === 1) {
+				return new Promise<Uint8Array>((resolve) => {
+					releaseFirst = resolve;
+				});
+			}
+			return freshBytes;
+		};
+
+		const page = { title: "Concurrent", description: "Single-flight test" };
+		const p1 = renderCardCached(page, stubRenderer);
+		const p2 = renderCardCached(page, stubRenderer);
+		expect(renderCalls).toBe(1);
+
+		// Clearing the cache detaches the in-flight render; a new request renders fresh bytes
+		clearOgRenderCache();
+		const fresh = await renderCardCached(page, stubRenderer);
+		expect(fresh).toBe(freshBytes);
+		expect(renderCalls).toBe(2);
+
+		// Resolving the detached pre-clear render must not overwrite the cached fresh bytes
+		releaseFirst(firstBytes);
+		const [r1, r2] = await Promise.all([p1, p2]);
+		expect(r1).toBe(firstBytes);
+		expect(r2).toBe(firstBytes);
+
+		const after = await renderCardCached(page, stubRenderer);
+		expect(after).toBe(freshBytes);
+		expect(renderCalls).toBe(2);
+		clearOgRenderCache();
+	});
+
 	it("keeps PWA manifests synced with Live Console palette and existing disk icons", () => {
 		const root = process.cwd();
 		const manifestJson = JSON.parse(
