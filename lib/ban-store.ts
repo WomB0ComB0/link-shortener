@@ -60,13 +60,19 @@ export async function addBanEntry(
 		...(bannedBy ? { bannedBy } : {}),
 	};
 
-	await Promise.all([
-		redis.zadd(key, { score, member }),
-		temporary
-			? redis.set(metaKey, metadata, { pxat: score })
-			: redis.set(metaKey, metadata),
-		pruneExpiredEntries(now),
-	]);
+	const tx = redis.multi();
+	tx.zadd(key, { score, member });
+	// A plain SET also clears any TTL left from an earlier temporary entry.
+	if (temporary) {
+		tx.set(metaKey, metadata, { pxat: score });
+	} else {
+		tx.set(metaKey, metadata);
+	}
+	// The new entry scores above `now`, so the prune cannot remove it.
+	for (const setKey of ALL_SORTED_SETS) {
+		tx.zremrangebyscore(setKey, "-inf", now);
+	}
+	await tx.exec();
 	return metadata;
 }
 
@@ -75,11 +81,13 @@ export async function removeBanEntry(
 	member: string,
 	now: number = Date.now(),
 ): Promise<void> {
-	await Promise.all([
-		redis.zrem(SORTED_SET[kind], member),
-		redis.del(BAN_KEYS.meta(kind, member)),
-		pruneExpiredEntries(now),
-	]);
+	const tx = redis.multi();
+	tx.zrem(SORTED_SET[kind], member);
+	tx.del(BAN_KEYS.meta(kind, member));
+	for (const setKey of ALL_SORTED_SETS) {
+		tx.zremrangebyscore(setKey, "-inf", now);
+	}
+	await tx.exec();
 }
 
 export async function listActiveBanEntries(
